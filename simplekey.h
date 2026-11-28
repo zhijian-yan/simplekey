@@ -40,9 +40,9 @@ extern "C" {
 /**
  * @brief Tick counter type.
  *
- * Type of skey_t.ticks and of all the tick duration fields. It must be an
- * unsigned integer type; SKEY_MAX_TICK is derived from it, so the range of
- * every tick value follows this typedef.
+ * Type of skey_t.ticks, skey_t.debounce_ticks and of all the tick duration
+ * fields. It must be an unsigned integer type; SKEY_MAX_TICK is derived from
+ * it, so the range of every tick value follows this typedef.
  */
 typedef uint16_t skey_tick_t;
 
@@ -75,21 +75,17 @@ typedef uint16_t skey_tick_t;
 #define SKEY_MIN_QUEUE_SIZE              (2)
 
 /** Press debounce confirmed; the key is considered pressed. */
-#define SKEY_EVENT_PRESS_DEFER           (1U << 0)
-/** Key became pressed, before the debounce is confirmed. */
-#define SKEY_EVENT_PRESS_EAGER           (1U << 1)
+#define SKEY_EVENT_PRESS                 (1U << 0)
 /** Release debounce confirmed; the key is considered released. */
-#define SKEY_EVENT_RELEASE_DEFER         (1U << 2)
-/** Key became released, before the debounce is confirmed. */
-#define SKEY_EVENT_RELEASE_EAGER         (1U << 3)
+#define SKEY_EVENT_RELEASE               (1U << 1)
 /** The key stayed pressed for longer than long_press_expired_ticks. */
-#define SKEY_EVENT_LONG_PRESS            (1U << 4)
+#define SKEY_EVENT_LONG_PRESS            (1U << 2)
 /** The key was released after a long press. */
-#define SKEY_EVENT_LONG_RELEASE          (1U << 5)
+#define SKEY_EVENT_LONG_RELEASE          (1U << 3)
 /** Multi-press wait while pressed exceeded multi_press_timeout_ticks. */
-#define SKEY_EVENT_MULTI_PRESS_TIMEOUT   (1U << 6)
+#define SKEY_EVENT_MULTI_PRESS_TIMEOUT   (1U << 4)
 /** Multi-press wait while released exceeded multi_release_timeout_ticks. */
-#define SKEY_EVENT_MULTI_RELEASE_TIMEOUT (1U << 7)
+#define SKEY_EVENT_MULTI_RELEASE_TIMEOUT (1U << 5)
 
 /**
  * @brief Callback execution mode.
@@ -104,22 +100,6 @@ typedef enum {
 } skey_callback_mode_t;
 
 /**
- * @brief Debounce mode.
- *
- * Selects which of the events that the signal layer emits for a press or
- * release the gesture layer reacts to. Press and release debouncing are
- * configured independently.
- */
-typedef enum {
-    /** React after the debounce is confirmed; more bounce-resistant. */
-    SKEY_DEBOUNCE_MODE_DEFER = 0,
-    /**
-     * React immediately on the state change; lower latency, less filtering.
-     */
-    SKEY_DEBOUNCE_MODE_EAGER,
-} skey_debounce_mode_t;
-
-/**
  * @brief Key object.
  *
  * Create it with skey_init_key(). Apart from user_data, every field is internal
@@ -128,16 +108,22 @@ typedef enum {
  */
 typedef struct {
     /**
-     * Internal tick counter driving the debounce, long-press and timeout
-     * decisions; managed by skey_scan() and saturating at SKEY_MAX_TICK.
+     * Internal tick counter of the current pressed or released state; it drives
+     * the long-press and timeout decisions, is managed by skey_scan() and
+     * saturates at SKEY_MAX_TICK.
      */
     volatile skey_tick_t ticks;
+    /**
+     * Internal tick counter of the current press or release debounce window;
+     * managed by skey_scan().
+     */
+    volatile skey_tick_t debounce_ticks;
     /**
      * Number of presses within the current click sequence, reported to the
      * event callback; managed by skey_scan().
      */
     volatile uint8_t press_count;
-    /** Internal packed signal state, gesture state and flags. */
+    /** Internal packed state and flags. */
     volatile uint8_t state;
     /** User data passed to read_cb and event_cb for this key. */
     void *user_data;
@@ -194,13 +180,9 @@ typedef struct {
     void (*event_cb)(uint8_t events, uint8_t press_count, void *user_data);
     /** Callback execution mode, copied from the configuration. */
     skey_callback_mode_t callback_mode;
-    /** How the gesture layer reacts to press state changes. */
-    skey_debounce_mode_t press_debounce_mode;
-    /** How the gesture layer reacts to release state changes. */
-    skey_debounce_mode_t release_debounce_mode;
-    /** Press debounce duration in ticks (at least 1). */
+    /** Press debounce duration in ticks; 0 confirms on the first sample. */
     skey_tick_t press_debounce_ticks;
-    /** Release debounce duration in ticks (at least 1). */
+    /** Release debounce duration in ticks; 0 confirms on the first sample. */
     skey_tick_t release_debounce_ticks;
     /** Pressed duration after which a long press is reported. */
     skey_tick_t long_press_expired_ticks;
@@ -244,13 +226,9 @@ typedef struct {
      * [SKEY_MIN_QUEUE_SIZE, SKEY_MAX_QUEUE_SIZE].
      */
     uint16_t queue_size;
-    /** How the gesture layer reacts to press state changes. */
-    skey_debounce_mode_t press_debounce_mode;
-    /** How the gesture layer reacts to release state changes. */
-    skey_debounce_mode_t release_debounce_mode;
-    /** Press debounce duration in ticks (at least 1). */
+    /** Press debounce duration in ticks; 0 confirms on the first sample. */
     skey_tick_t press_debounce_ticks;
-    /** Release debounce duration in ticks (at least 1). */
+    /** Release debounce duration in ticks; 0 confirms on the first sample. */
     skey_tick_t release_debounce_ticks;
     /** Pressed duration after which a long press is reported. */
     skey_tick_t long_press_expired_ticks;
@@ -300,9 +278,9 @@ void skey_init_group(skey_group_t *group, const skey_group_config_t *config);
 /**
  * @brief Scan key states and generate key events.
  *
- * Reads every key through the group's read_cb, advances its debounce and
- * gesture state machines, and reports the resulting events, which are a bitwise
- * OR of the SKEY_EVENT_* flags.
+ * Reads every key through the group's read_cb, advances its state machine, and
+ * reports the resulting events, which are a bitwise OR of the SKEY_EVENT_*
+ * flags.
  *
  * With SKEY_CALLBACK_MODE_IMMEDIATE the callback is executed as soon as an
  * event is generated; with SKEY_CALLBACK_MODE_DEFERRED the events are pushed

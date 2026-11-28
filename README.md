@@ -16,11 +16,11 @@
 
 * Polling scan driven by the caller at a fixed period
 * Group-based management: the keys of a group share the callbacks, the timing configuration and the event queue
-* Two-layer state machine: a signal layer for sampling and debounce, a gesture layer for long press, multi press and timeouts
-* Independent press and release debounce modes
-* Debounce, long press, long release, multi press and timeout events
+* Single state machine per key: sampling, debounce, long press, multi press and timeouts
+* Independent press and release debounce durations; 0 disables debouncing for that edge
+* Press, release, long press, long release, multi-press timeout and multi-release timeout events
 * A click count delivered with every event
-* Immediate and deferred callbacks
+* Immediate and deferred event callbacks
 * Event queue buffer provided by the application; dropped events are counted and reported
 * No dynamic memory allocation, no OS dependency, C99
 * The platform-specific queue ordering barriers are isolated behind porting hooks
@@ -90,7 +90,9 @@ static void key_event_cb(uint8_t events, uint8_t press_count, void *user_data) {
 
 `key_read_cb()` returns the logical press state, not the raw pin level: non-zero means pressed and 0 means released. The example therefore inverts an active-low button; an active-high button can return the pin level directly.
 
-`events` is a bitwise OR of the `SKEY_EVENT_*` flags, so several events may arrive in one call and each has to be tested with `&`. The click count is resolved on `SKEY_EVENT_MULTI_RELEASE_TIMEOUT`, which is reported once the key has been released for longer than `multi_release_timeout_ticks`.
+`events` is a bitwise OR of the `SKEY_EVENT_*` flags, so several events may arrive in one call and each has to be tested with `&`.
+
+The click count is resolved on `SKEY_EVENT_MULTI_RELEASE_TIMEOUT`, which is reported once the key has been released for longer than `multi_release_timeout_ticks`.
 
 ### 2. Initialize the keys and the group
 
@@ -104,8 +106,6 @@ const skey_group_config_t config = {
     .callback_mode = SKEY_CALLBACK_MODE_DEFERRED,
     .queue_buffer = queue_buffer,
     .queue_size = 16,
-    .press_debounce_mode = SKEY_DEBOUNCE_MODE_DEFER,
-    .release_debounce_mode = SKEY_DEBOUNCE_MODE_DEFER,
     .press_debounce_ticks = 1,
     .release_debounce_ticks = 1,
     .long_press_expired_ticks = 100,
@@ -117,6 +117,7 @@ skey_init_group(&group, &config);
 
 * `skey_init_key()` clears the whole key, so `user_data` is passed there and must not be assigned by hand
 * No defaulting is applied: a field left at 0 keeps the value 0, so assign every field the application relies on
+* `press_debounce_ticks` and `release_debounce_ticks` may be 0: the corresponding state is then confirmed on the first sample, without debouncing
 * `queue_size` must be a power of two in `[SKEY_MIN_QUEUE_SIZE, SKEY_MAX_QUEUE_SIZE]` and `queue_buffer` must have that many elements. One slot of the ring stays free, so 16 elements hold at most 15 pending events
 * The queue fields are ignored in `SKEY_CALLBACK_MODE_IMMEDIATE`, where the callback runs inside `skey_scan()` and no event can be lost
 * `queue_buffer` is referenced rather than copied, so it must stay valid for the lifetime of the group
@@ -139,7 +140,7 @@ The return value of `skey_scan()` is the number of events dropped because the ev
 
 ### 4. Pick the timing values
 
-All durations are counted in ticks of the scan period. `skey_t.ticks` and every `*_ticks` field use `skey_tick_t`, the tick type defined in `simplekey.h` (`uint16_t` by default), and `SKEY_MAX_TICK` is its maximum value. With a 10 ms scan period:
+All tick values use `skey_tick_t`, the tick type defined in `simplekey.h` (`uint16_t` by default), and `SKEY_MAX_TICK` is its maximum value. All durations are counted in ticks of the scan period. With a 10 ms scan period:
 
 | Field | Example | Meaning |
 | ----- | ------- | ------- |
@@ -149,9 +150,11 @@ All durations are counted in ticks of the scan period. `skey_t.ticks` and every 
 | `multi_press_timeout_ticks` | 30 | Multi-press timeout reported 30 ticks (about 300 ms) after the press is confirmed |
 | `multi_release_timeout_ticks` | 30 | Click sequence resolved 30 ticks (about 300 ms) after the release is confirmed |
 
-Every threshold is counted from the moment the debounce is confirmed: the tick counter restarts at 1 in the scan that confirms it, so a threshold of N is reached after exactly N ticks. `long_press_expired_ticks = 100` therefore means 100 ticks after the press is confirmed. Measured from the state change itself, the total time is longer by the debounce, that is by `press_debounce_ticks` or `release_debounce_ticks` ticks.
+Every threshold is counted from the moment the debounce is confirmed: the timer restarts in the scan that confirms it, so a threshold of N is reached after exactly N ticks. `long_press_expired_ticks = 100` therefore means 100 ticks after the press is confirmed. Measured from the state change itself, the total time is longer by the debounce, that is by `press_debounce_ticks` or `release_debounce_ticks` ticks.
 
-`skey_t.ticks` stops increasing at `SKEY_MAX_TICK`, so the counter cannot overflow. To change the timing range, change only the `skey_tick_t` typedef in `simplekey.h` (keep it unsigned); `SKEY_MAX_TICK` follows it. Keep `long_press_expired_ticks`, `multi_press_timeout_ticks` and `multi_release_timeout_ticks` below `SKEY_MAX_TICK`, because their events are reported only after the counter has passed the configured value.
+A transition that is not confirmed (a bounce) does not report a press or release event. The time spent in its debounce window is still counted toward the state that remains active, so long-press and timeout measurements do not restart on a bounce.
+
+`skey_t.ticks` stops increasing at `SKEY_MAX_TICK`, so the counter cannot overflow. To change the timing range, change only the `skey_tick_t` typedef in `simplekey.h` (keep it unsigned); `SKEY_MAX_TICK` follows it. A threshold equal to `SKEY_MAX_TICK` never fires, because its event is reported only after the counter has passed the configured value.
 
 ### 5. Complete example
 
@@ -199,8 +202,6 @@ int main(void) {
         .callback_mode = SKEY_CALLBACK_MODE_DEFERRED,
         .queue_buffer = queue_buffer,
         .queue_size = 16,
-        .press_debounce_mode = SKEY_DEBOUNCE_MODE_DEFER,
-        .release_debounce_mode = SKEY_DEBOUNCE_MODE_DEFER,
         .press_debounce_ticks = 1,
         .release_debounce_ticks = 1,
         .long_press_expired_ticks = 100,
