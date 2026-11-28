@@ -38,11 +38,21 @@ extern "C" {
 #endif
 
 /**
+ * @brief Tick counter type.
+ *
+ * Type of skey_t.ticks and of all the tick duration fields. It must be an
+ * unsigned integer type; SKEY_MAX_TICK is derived from it, so the range of
+ * every tick value follows this typedef.
+ */
+typedef uint16_t skey_tick_t;
+
+/**
  * @brief Maximum value of the internal tick counters.
  *
+ * Equal to the maximum value of skey_tick_t, so it follows the tick type.
  * skey_t.ticks stops increasing once it reaches this value.
  */
-#define SKEY_MAX_TICK                    (0xFFFF)
+#define SKEY_MAX_TICK                    ((skey_tick_t)(-1))
 /**
  * @brief Maximum value of the press counter.
  *
@@ -119,9 +129,9 @@ typedef enum {
 typedef struct {
     /**
      * Internal tick counter driving the debounce, long-press and timeout
-     * decisions; managed by skey_scan().
+     * decisions; managed by skey_scan() and saturating at SKEY_MAX_TICK.
      */
-    volatile uint16_t ticks;
+    volatile skey_tick_t ticks;
     /**
      * Number of presses within the current click sequence, reported to the
      * event callback; managed by skey_scan().
@@ -189,15 +199,15 @@ typedef struct {
     /** How the gesture layer reacts to release state changes. */
     skey_debounce_mode_t release_debounce_mode;
     /** Press debounce duration in ticks (at least 1). */
-    uint16_t press_debounce_ticks;
+    skey_tick_t press_debounce_ticks;
     /** Release debounce duration in ticks (at least 1). */
-    uint16_t release_debounce_ticks;
+    skey_tick_t release_debounce_ticks;
     /** Pressed duration after which a long press is reported. */
-    uint16_t long_press_expired_ticks;
+    skey_tick_t long_press_expired_ticks;
     /** Multi-press wait while pressed. */
-    uint16_t multi_press_timeout_ticks;
+    skey_tick_t multi_press_timeout_ticks;
     /** Multi-press wait while released. */
-    uint16_t multi_release_timeout_ticks;
+    skey_tick_t multi_release_timeout_ticks;
     /** Event queue holding the events not yet delivered by skey_dispatch(). */
     skey_queue_t queue;
 } skey_group_t;
@@ -239,22 +249,22 @@ typedef struct {
     /** How the gesture layer reacts to release state changes. */
     skey_debounce_mode_t release_debounce_mode;
     /** Press debounce duration in ticks (at least 1). */
-    uint16_t press_debounce_ticks;
+    skey_tick_t press_debounce_ticks;
     /** Release debounce duration in ticks (at least 1). */
-    uint16_t release_debounce_ticks;
+    skey_tick_t release_debounce_ticks;
     /** Pressed duration after which a long press is reported. */
-    uint16_t long_press_expired_ticks;
+    skey_tick_t long_press_expired_ticks;
     /**
      * Multi-press wait while pressed, after which
      * SKEY_EVENT_MULTI_PRESS_TIMEOUT is reported.
      */
-    uint16_t multi_press_timeout_ticks;
+    skey_tick_t multi_press_timeout_ticks;
     /**
      * Multi-press wait while released, after which
      * SKEY_EVENT_MULTI_RELEASE_TIMEOUT is reported; single, double and multi
      * clicks are typically resolved here through the press count.
      */
-    uint16_t multi_release_timeout_ticks;
+    skey_tick_t multi_release_timeout_ticks;
 } skey_group_config_t;
 
 /**

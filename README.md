@@ -139,7 +139,7 @@ The return value of `skey_scan()` is the number of events dropped because the ev
 
 ### 4. Pick the timing values
 
-All durations are counted in ticks of the scan period. With a 10 ms scan period:
+All durations are counted in ticks of the scan period. `skey_t.ticks` and every `*_ticks` field use `skey_tick_t`, the tick type defined in `simplekey.h` (`uint16_t` by default), and `SKEY_MAX_TICK` is its maximum value. With a 10 ms scan period:
 
 | Field | Example | Meaning |
 | ----- | ------- | ------- |
@@ -150,6 +150,8 @@ All durations are counted in ticks of the scan period. With a 10 ms scan period:
 | `multi_release_timeout_ticks` | 30 | Click sequence resolved 30 ticks (about 300 ms) after the release is confirmed |
 
 Every threshold is counted from the moment the debounce is confirmed: the tick counter restarts at 1 in the scan that confirms it, so a threshold of N is reached after exactly N ticks. `long_press_expired_ticks = 100` therefore means 100 ticks after the press is confirmed. Measured from the state change itself, the total time is longer by the debounce, that is by `press_debounce_ticks` or `release_debounce_ticks` ticks.
+
+`skey_t.ticks` stops increasing at `SKEY_MAX_TICK`, so the counter cannot overflow. To change the timing range, change only the `skey_tick_t` typedef in `simplekey.h` (keep it unsigned); `SKEY_MAX_TICK` follows it. Keep `long_press_expired_ticks`, `multi_press_timeout_ticks` and `multi_release_timeout_ticks` below `SKEY_MAX_TICK`, because their events are reported only after the counter has passed the configured value.
 
 ### 5. Complete example
 

@@ -139,7 +139,7 @@ for (;;) {
 
 ### 4. 选择时序参数
 
-所有时长都以扫描周期的 tick 计数，若扫描周期为 10ms：
+所有时长都以扫描周期的 tick 计数，tick 相关量统一使用 `simplekey.h` 中定义的 `skey_tick_t` 类型（默认为 `uint16_t`），`SKEY_MAX_TICK` 即该类型的最大值。若扫描周期为 10ms：
 
 | 字段 | 示例值 | 含义 |
 | ---- | ------ | ---- |
@@ -150,6 +150,8 @@ for (;;) {
 | `multi_release_timeout_ticks` | 30 | 确认释放后再过 30 个 tick（约 300ms）结算点击序列 |
 
 各阈值都从消抖确认的时刻开始计数：确认的那次扫描中 tick 计数被清零后又立即自增为 1，因此它等于“确认后已过的 tick 数”，阈值 N 就是确认后 N 个 tick 到达，`long_press_expired_ticks = 100` 即确认按下后再过 100 个 tick。若从状态跳变算起，实际时间还要再加上消抖本身，即多出 `press_debounce_ticks` 或 `release_debounce_ticks` 个 tick
+
+`skey_t.ticks` 达到 `SKEY_MAX_TICK` 后不再自增，因此不会溢出。需要改变计时范围时，只需修改 `simplekey.h` 中的 `skey_tick_t` typedef（保持无符号类型），`SKEY_MAX_TICK` 会随之变化。`long_press_expired_ticks`、`multi_press_timeout_ticks` 与 `multi_release_timeout_ticks` 应小于 `SKEY_MAX_TICK`，因为对应事件只有在计数超过阈值后才会产生
 
 ### 5. 完整示例
 
