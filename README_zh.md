@@ -121,22 +121,23 @@ skey_init_group(&group, &config);
 * `queue_size` 必须为 2 的幂且位于 `[SKEY_MIN_QUEUE_SIZE, SKEY_MAX_QUEUE_SIZE]` 之间，`queue_buffer` 的元素个数需与之相同；环形队列会空出一个槽位，因此 16 个元素最多缓存 15 个事件
 * `SKEY_CALLBACK_MODE_IMMEDIATE` 下队列相关字段被忽略，回调在 `skey_scan()` 中执行，事件不会丢失
 * `queue_buffer` 为引用而非拷贝，其生命周期必须覆盖整个分组
+* `skey_init_key()` 与 `skey_init_group()` 成功返回 0，必需参数为 NULL 或配置非法时返回 -1
 
 ### 3. 周期扫描与事件分发
 
 ```c
 /* 由周期定时器中断调用，例如每 10ms 一次 */
 void key_scan_tick(void) {
-    (void)skey_scan(keys, KEY_NUM, &group); /* 非 0 表示有事件被丢弃 */
+    (void)skey_scan(keys, KEY_NUM, &group); /* 返回值为丢弃的事件数 */
 }
 
 for (;;) {
-    skey_dispatch(8, &group); /* 仅延迟模式需要 */
+    (void)skey_dispatch(8, &group); /* 仅延迟模式需要 */
     /* 在此处理 click_count */
 }
 ```
 
-`skey_scan()` 的返回值为因事件队列已满而丢弃的事件数，立即模式下恒为 0；同一分组中，`skey_scan()` 与 `skey_dispatch()` 各自只接受一个执行上下文，不同分组之间相互独立。这里扫描在中断中执行、分发在主循环中执行；事件队列为单生产者单消费者，可直接使用库内默认实现
+`skey_scan()` 的返回值为因事件队列已满而丢弃的事件数，立即模式下恒为 0；`keys` 或 `group` 为 NULL 时返回 -1，`skey_dispatch()` 成功返回 0、`group` 为 NULL 时返回 -1。同一分组中，`skey_scan()` 与 `skey_dispatch()` 各自只接受一个执行上下文，不同分组之间相互独立。这里扫描在中断中执行、分发在主循环中执行；事件队列为单生产者单消费者，可直接使用库内默认实现
 
 ### 4. 选择时序参数
 
@@ -193,8 +194,10 @@ void key_scan_tick(void) {
 }
 
 int main(void) {
-    skey_init_key(&keys[0], (void *)(intptr_t)KEY1_PIN);
-    skey_init_key(&keys[1], (void *)(intptr_t)KEY2_PIN);
+    if (skey_init_key(&keys[0], (void *)(intptr_t)KEY1_PIN) != 0)
+        return -1;
+    if (skey_init_key(&keys[1], (void *)(intptr_t)KEY2_PIN) != 0)
+        return -1;
 
     const skey_group_config_t config = {
         .read_cb = key_read_cb,
@@ -208,10 +211,11 @@ int main(void) {
         .multi_press_timeout_ticks = 30,
         .multi_release_timeout_ticks = 30,
     };
-    skey_init_group(&group, &config);
+    if (skey_init_group(&group, &config) != 0)
+        return -1;
 
     for (;;) {
-        skey_dispatch(8, &group);
+        (void)skey_dispatch(8, &group);
         /* 在此处理 click_count */
     }
 }

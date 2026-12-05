@@ -254,8 +254,10 @@ typedef struct {
  * @param key Key object; must not be NULL.
  * @param user_data Value passed back to read_cb and event_cb for this key; may
  *                  be NULL.
+ *
+ * @return 0 on success; -1 if key is NULL.
  */
-void skey_init_key(skey_t *key, void *user_data);
+int skey_init_key(skey_t *key, void *user_data);
 /**
  * @brief Initialize a group from a configuration.
  *
@@ -273,8 +275,11 @@ void skey_init_key(skey_t *key, void *user_data);
  * @note config->queue_buffer is referenced, not copied, so it must stay valid
  *       for the lifetime of the group. Every other field is copied, so config
  *       itself may be a temporary that goes out of scope afterwards.
+ *
+ * @return 0 on success; -1 if group or config is NULL, a callback is NULL, or
+ *         the queue fields are invalid in SKEY_CALLBACK_MODE_DEFERRED mode.
  */
-void skey_init_group(skey_group_t *group, const skey_group_config_t *config);
+int skey_init_group(skey_group_t *group, const skey_group_config_t *config);
 /**
  * @brief Scan key states and generate key events.
  *
@@ -291,7 +296,7 @@ void skey_init_group(skey_group_t *group, const skey_group_config_t *config);
  * @param key_count Number of keys in keys.
  * @param group Group the keys belong to; must not be NULL.
  * @return Number of events dropped because the event queue was full; always 0
- *         in immediate mode.
+ *         in immediate mode. -1 if keys or group is NULL.
  *
  * @note Call this function periodically at a fixed period: press, release, long
  *       press and multi-press timeouts are all measured in ticks.
@@ -310,13 +315,15 @@ int skey_scan(skey_t keys[], uint8_t key_count, skey_group_t *group);
  * @param max_event_count Maximum number of events processed by this call.
  * @param group Group the keys belong to; must not be NULL.
  *
+ * @return 0 on success; -1 if group is NULL.
+ *
  * @note For a given group, only one execution context may call this function at
  *       a time: it is the single-consumer side of the group's event queue,
  *       while skey_scan() is the producer.
  * @note Different groups are independent of each other and may be dispatched
  *       from different execution contexts.
  */
-void skey_dispatch(uint8_t max_event_count, skey_group_t *group);
+int skey_dispatch(uint8_t max_event_count, skey_group_t *group);
 
 #ifdef __cplusplus
 }

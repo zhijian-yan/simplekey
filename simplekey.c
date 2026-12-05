@@ -2,10 +2,14 @@
 // Copyright (c) 2025-2026 Zhijian Yan
 
 #include "simplekey.h"
-#include <assert.h>
 #include <string.h>
 
-#define skey_check_param(param)     assert((param) != 0)
+#define skey_check_param(param) \
+    do {                        \
+        if ((param) == 0)       \
+            return -1;          \
+    } while (0)
+
 #define skey_is_pow2(param)         (!(param == 0 || param & (param - 1)))
 
 // state: 0-2 bits
@@ -192,13 +196,14 @@ static uint8_t skey_gesture_process(skey_t *key, const skey_group_t *group,
     return events;
 }
 
-void skey_init_key(skey_t *key, void *user_data) {
+int skey_init_key(skey_t *key, void *user_data) {
     skey_check_param(key);
     memset(key, 0, sizeof(skey_t));
     key->user_data = user_data;
+    return 0;
 }
 
-void skey_init_group(skey_group_t *group, const skey_group_config_t *config) {
+int skey_init_group(skey_group_t *group, const skey_group_config_t *config) {
     skey_check_param(group);
     skey_check_param(config);
     skey_check_param(config->read_cb);
@@ -220,6 +225,7 @@ void skey_init_group(skey_group_t *group, const skey_group_config_t *config) {
     group->long_press_expired_ticks = config->long_press_expired_ticks;
     group->multi_press_timeout_ticks = config->multi_press_timeout_ticks;
     group->multi_release_timeout_ticks = config->multi_release_timeout_ticks;
+    return 0;
 }
 
 int skey_scan(skey_t keys[], uint8_t key_count, skey_group_t *group) {
@@ -245,7 +251,7 @@ int skey_scan(skey_t keys[], uint8_t key_count, skey_group_t *group) {
     return ret;
 }
 
-void skey_dispatch(uint8_t max_event_count, skey_group_t *group) {
+int skey_dispatch(uint8_t max_event_count, skey_group_t *group) {
     skey_check_param(group);
     skey_message_t message;
     while (max_event_count > 0 &&
@@ -253,4 +259,5 @@ void skey_dispatch(uint8_t max_event_count, skey_group_t *group) {
         max_event_count -= 1;
         group->event_cb(message.events, message.press_count, message.user_data);
     }
+    return 0;
 }

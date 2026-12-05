@@ -121,22 +121,23 @@ skey_init_group(&group, &config);
 * `queue_size` must be a power of two in `[SKEY_MIN_QUEUE_SIZE, SKEY_MAX_QUEUE_SIZE]` and `queue_buffer` must have that many elements. One slot of the ring stays free, so 16 elements hold at most 15 pending events
 * The queue fields are ignored in `SKEY_CALLBACK_MODE_IMMEDIATE`, where the callback runs inside `skey_scan()` and no event can be lost
 * `queue_buffer` is referenced rather than copied, so it must stay valid for the lifetime of the group
+* `skey_init_key()` and `skey_init_group()` return 0 on success and -1 when a required argument is NULL or the configuration is invalid
 
 ### 3. Scan periodically and dispatch
 
 ```c
 /* Called by the periodic timer interrupt, for example every 10 ms */
 void key_scan_tick(void) {
-    (void)skey_scan(keys, KEY_NUM, &group); /* non-zero: events were dropped */
+    (void)skey_scan(keys, KEY_NUM, &group); /* number of dropped events */
 }
 
 for (;;) {
-    skey_dispatch(8, &group); /* deferred mode only */
+    (void)skey_dispatch(8, &group); /* deferred mode only */
     /* handle click_count here */
 }
 ```
 
-The return value of `skey_scan()` is the number of events dropped because the event queue was full; it is always 0 in immediate mode. Within a group, `skey_scan()` and `skey_dispatch()` each accept a single execution context; different groups are independent. Here the scan runs in interrupt context and the dispatch in the main loop; the event queue is single-producer single-consumer, so the shipped hooks work as they are.
+The return value of `skey_scan()` is the number of events dropped because the event queue was full; it is always 0 in immediate mode. `skey_scan()` returns -1 when `keys` or `group` is NULL, and `skey_dispatch()` returns 0 on success and -1 when `group` is NULL. Within a group, `skey_scan()` and `skey_dispatch()` each accept a single execution context; different groups are independent. Here the scan runs in interrupt context and the dispatch in the main loop; the event queue is single-producer single-consumer, so the shipped hooks work as they are.
 
 ### 4. Pick the timing values
 
@@ -193,8 +194,10 @@ void key_scan_tick(void) {
 }
 
 int main(void) {
-    skey_init_key(&keys[0], (void *)(intptr_t)KEY1_PIN);
-    skey_init_key(&keys[1], (void *)(intptr_t)KEY2_PIN);
+    if (skey_init_key(&keys[0], (void *)(intptr_t)KEY1_PIN) != 0)
+        return -1;
+    if (skey_init_key(&keys[1], (void *)(intptr_t)KEY2_PIN) != 0)
+        return -1;
 
     const skey_group_config_t config = {
         .read_cb = key_read_cb,
@@ -208,10 +211,11 @@ int main(void) {
         .multi_press_timeout_ticks = 30,
         .multi_release_timeout_ticks = 30,
     };
-    skey_init_group(&group, &config);
+    if (skey_init_group(&group, &config) != 0)
+        return -1;
 
     for (;;) {
-        skey_dispatch(8, &group);
+        (void)skey_dispatch(8, &group);
         /* handle click_count here */
     }
 }
