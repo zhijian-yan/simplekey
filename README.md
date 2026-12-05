@@ -151,11 +151,11 @@ All tick values use `skey_tick_t`, the tick type defined in `simplekey.h` (`uint
 | `multi_press_timeout_ticks` | 30 | Multi-press timeout reported 30 ticks (about 300 ms) after the press is confirmed |
 | `multi_release_timeout_ticks` | 30 | Click sequence resolved 30 ticks (about 300 ms) after the release is confirmed |
 
-Every threshold is counted from the moment the debounce is confirmed: the timer restarts in the scan that confirms it, so a threshold of N is reached after exactly N ticks. `long_press_expired_ticks = 100` therefore means 100 ticks after the press is confirmed. Measured from the state change itself, the total time is longer by the debounce, that is by `press_debounce_ticks` or `release_debounce_ticks` ticks.
+The long-press and multi-press timeouts are counted from the scan that confirms the edge, so a value of N is reached exactly N ticks later; `long_press_expired_ticks = 100` means 100 ticks after the press is confirmed. Measured from the raw state change, the total time is longer by the debounce (`press_debounce_ticks` or `release_debounce_ticks`).
 
 A transition that is not confirmed (a bounce) does not report a press or release event. The time spent in its debounce window is still counted toward the state that remains active, so long-press and timeout measurements do not restart on a bounce.
 
-`skey_t.ticks` stops increasing at `SKEY_MAX_TICK`, so the counter cannot overflow. To change the timing range, change only the `skey_tick_t` typedef in `simplekey.h` (keep it unsigned); `SKEY_MAX_TICK` follows it. A threshold equal to `SKEY_MAX_TICK` never fires, because its event is reported only after the counter has passed the configured value.
+`skey_t.ticks` stops increasing at `SKEY_MAX_TICK`, so the counter cannot overflow. To change the timing range, change only the `skey_tick_t` typedef in `simplekey.h` (keep it unsigned); `SKEY_MAX_TICK` follows it. `long_press_expired_ticks`, `multi_press_timeout_ticks` and `multi_release_timeout_ticks` equal to `SKEY_MAX_TICK` never fire, because those events are reported only after the counter passes the value.
 
 ### 5. Complete example
 

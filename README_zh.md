@@ -151,11 +151,11 @@ for (;;) {
 | `multi_press_timeout_ticks` | 30 | 确认按下后再过 30 个 tick（约 300ms）上报多击超时 |
 | `multi_release_timeout_ticks` | 30 | 确认释放后再过 30 个 tick（约 300ms）结算点击序列 |
 
-各阈值都从消抖确认的时刻开始计数：确认的那次扫描中计时器重新开始，因此阈值 N 就是确认后 N 个 tick 到达，`long_press_expired_ticks = 100` 即确认按下后再过 100 个 tick。若从状态跳变算起，实际时间还要再加上消抖本身，即多出 `press_debounce_ticks` 或 `release_debounce_ticks` 个 tick
+长按与多击超时从确认对应边沿的那次扫描开始计数，因此阈值 N 就是确认后 N 个 tick 到达，`long_press_expired_ticks = 100` 即确认按下后再过 100 个 tick。若从原始状态跳变算起，实际时间还要再加上消抖本身，即多出 `press_debounce_ticks` 或 `release_debounce_ticks` 个 tick
 
 未被确认的状态转换（抖动）不会上报按下或释放事件；其消抖窗口内经过的时间仍会计入当前保持的状态，因此长按与超时计时不会因抖动而重新开始
 
-`skey_t.ticks` 达到 `SKEY_MAX_TICK` 后不再自增，因此不会溢出。需要改变计时范围时，只需修改 `simplekey.h` 中的 `skey_tick_t` typedef（保持无符号类型），`SKEY_MAX_TICK` 会随之变化。阈值等于 `SKEY_MAX_TICK` 时对应事件不会产生，因为只有在计数超过阈值后才会上报
+`skey_t.ticks` 达到 `SKEY_MAX_TICK` 后不再自增，因此不会溢出。需要改变计时范围时，只需修改 `simplekey.h` 中的 `skey_tick_t` typedef（保持无符号类型），`SKEY_MAX_TICK` 会随之变化。`long_press_expired_ticks`、`multi_press_timeout_ticks` 与 `multi_release_timeout_ticks` 等于 `SKEY_MAX_TICK` 时对应事件不会产生，因为这些事件只有在计数超过阈值后才会上报
 
 ### 5. 完整示例
 
