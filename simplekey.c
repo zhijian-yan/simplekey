@@ -40,6 +40,11 @@
 #define skey_event_set(events, value) (events |= value)
 #define skey_event_get(events, value) ((events) & value)
 
+static inline int skey_queue_size_valid(uint16_t size) {
+    return size >= SKEY_MIN_QUEUE_SIZE && size <= SKEY_MAX_QUEUE_SIZE &&
+           (size & (size - 1)) == 0;
+}
+
 static int skey_queue_send(skey_queue_t *queue, const skey_message_t *message) {
     uint8_t w = queue->write_index;
     uint8_t next = (w + 1) & queue->capacity;
@@ -208,18 +213,18 @@ int skey_init_group(skey_group_t *group, const skey_group_config_t *config) {
     skey_check_param(config);
     skey_check_param(config->read_cb);
     skey_check_param(config->event_cb);
+    skey_check_param(config->callback_mode == SKEY_CALLBACK_MODE_IMMEDIATE ||
+                     config->callback_mode == SKEY_CALLBACK_MODE_DEFERRED);
+    memset(group, 0, sizeof(skey_group_t));
     if (config->callback_mode == SKEY_CALLBACK_MODE_DEFERRED) {
         skey_check_param(config->queue_buffer);
-        skey_check_param(skey_is_pow2(config->queue_size));
-        skey_check_param(config->queue_size <= SKEY_MAX_QUEUE_SIZE);
-        skey_check_param(config->queue_size >= SKEY_MIN_QUEUE_SIZE);
+        skey_check_param(skey_queue_size_valid(config->queue_size));
+        group->queue.buffer = config->queue_buffer;
+        group->queue.capacity = (uint8_t)(config->queue_size - 1);
     }
-    memset(group, 0, sizeof(skey_group_t));
     group->read_cb = config->read_cb;
     group->event_cb = config->event_cb;
     group->callback_mode = config->callback_mode;
-    group->queue.buffer = config->queue_buffer;
-    group->queue.capacity = (uint8_t)(config->queue_size - 1);
     group->press_debounce_ticks = config->press_debounce_ticks;
     group->release_debounce_ticks = config->release_debounce_ticks;
     group->long_press_expired_ticks = config->long_press_expired_ticks;

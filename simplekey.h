@@ -102,16 +102,16 @@ typedef enum {
  */
 typedef struct {
     /** Pressed or released state duration, saturated at SKEY_MAX_TICK. */
-    volatile skey_tick_t ticks;
+    skey_tick_t ticks;
     /** Elapsed scans in the current debounce window. */
-    volatile skey_tick_t debounce_ticks;
+    skey_tick_t debounce_ticks;
     /**
      * Confirmed presses in this sequence, capped at SKEY_MAX_COUNT. The final
      * count persists until the first press of the next sequence sets it to 1.
      */
-    volatile uint8_t press_count;
+    uint8_t press_count;
     /** Internal packed state and flags. */
-    volatile uint8_t state;
+    uint8_t state;
     /** Passed to both callbacks. Queued messages retain the pointer value. */
     void *user_data;
 } skey_t;
