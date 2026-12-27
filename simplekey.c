@@ -62,15 +62,24 @@ static int skey_queue_receive(skey_queue_t *queue, skey_message_t *message) {
     return 0;
 }
 
+static inline skey_tick_t skey_restore_ticks(skey_tick_t ticks,
+                                             skey_tick_t debounce_ticks) {
+    if (debounce_ticks >= SKEY_MAX_TICK - ticks)
+        return SKEY_MAX_TICK;
+    return (skey_tick_t)(ticks + debounce_ticks + 1);
+}
+
 static uint8_t skey_scan_signal(skey_t *key, const skey_group_t *group,
                                 uint8_t pressed) {
     uint8_t events = 0;
+    uint8_t state = key->state;
+    skey_tick_t ticks = key->ticks;
     for (;;) {
-        switch (skey_state_get(key->state, SKEY_STATE_MASK)) {
+        switch (skey_state_get(state, SKEY_STATE_MASK)) {
             case SKEY_STATE_IDLE:
                 if (pressed != 0) {
                     key->debounce_ticks = 0;
-                    skey_state_set(key->state, SKEY_STATE_MASK,
+                    skey_state_set(state, SKEY_STATE_MASK,
                                    SKEY_STATE_PRESS_DEBOUNCE);
                     continue;
                 }
@@ -78,22 +87,15 @@ static uint8_t skey_scan_signal(skey_t *key, const skey_group_t *group,
             case SKEY_STATE_PRESS_DEBOUNCE:
                 if (key->debounce_ticks >= group->press_debounce_ticks) {
                     if (pressed != 0) {
-                        key->ticks = 0;
-                        skey_state_set(key->state, SKEY_STATE_MASK,
+                        ticks = 0;
+                        skey_state_set(state, SKEY_STATE_MASK,
                                        SKEY_STATE_PRESSED);
                         skey_event_set(events, SKEY_EVENT_PRESS);
                         continue;
                     } else {
-                        skey_state_set(key->state, SKEY_STATE_MASK,
+                        skey_state_set(state, SKEY_STATE_MASK,
                                        SKEY_STATE_RELEASED);
-                        if (key->ticks < SKEY_MAX_TICK) {
-                            if (key->ticks + 1 >=
-                                SKEY_MAX_TICK - key->debounce_ticks)
-                                key->ticks = SKEY_MAX_TICK;
-                            else
-                                key->ticks +=
-                                    (skey_tick_t)(key->debounce_ticks + 1);
-                        }
+                        ticks = skey_restore_ticks(ticks, key->debounce_ticks);
                     }
                 } else
                     key->debounce_ticks += 1;
@@ -101,32 +103,25 @@ static uint8_t skey_scan_signal(skey_t *key, const skey_group_t *group,
             case SKEY_STATE_PRESSED:
                 if (pressed == 0) {
                     key->debounce_ticks = 0;
-                    skey_state_set(key->state, SKEY_STATE_MASK,
+                    skey_state_set(state, SKEY_STATE_MASK,
                                    SKEY_STATE_RELEASE_DEBOUNCE);
                     continue;
                 }
-                if (key->ticks < SKEY_MAX_TICK)
-                    key->ticks += 1;
+                if (ticks < SKEY_MAX_TICK)
+                    ticks += 1;
                 break;
             case SKEY_STATE_RELEASE_DEBOUNCE:
                 if (key->debounce_ticks >= group->release_debounce_ticks) {
                     if (pressed == 0) {
-                        key->ticks = 0;
-                        skey_state_set(key->state, SKEY_STATE_MASK,
+                        ticks = 0;
+                        skey_state_set(state, SKEY_STATE_MASK,
                                        SKEY_STATE_RELEASED);
                         skey_event_set(events, SKEY_EVENT_RELEASE);
                         continue;
                     } else {
-                        skey_state_set(key->state, SKEY_STATE_MASK,
+                        skey_state_set(state, SKEY_STATE_MASK,
                                        SKEY_STATE_PRESSED);
-                        if (key->ticks < SKEY_MAX_TICK) {
-                            if (key->ticks + 1 >=
-                                SKEY_MAX_TICK - key->debounce_ticks)
-                                key->ticks = SKEY_MAX_TICK;
-                            else
-                                key->ticks +=
-                                    (skey_tick_t)(key->debounce_ticks + 1);
-                        }
+                        ticks = skey_restore_ticks(ticks, key->debounce_ticks);
                     }
                 } else
                     key->debounce_ticks += 1;
@@ -134,63 +129,67 @@ static uint8_t skey_scan_signal(skey_t *key, const skey_group_t *group,
             case SKEY_STATE_RELEASED:
                 if (pressed != 0) {
                     key->debounce_ticks = 0;
-                    skey_state_set(key->state, SKEY_STATE_MASK,
+                    skey_state_set(state, SKEY_STATE_MASK,
                                    SKEY_STATE_PRESS_DEBOUNCE);
                     continue;
                 }
-                if (key->ticks < SKEY_MAX_TICK)
-                    key->ticks += 1;
+                if (ticks < SKEY_MAX_TICK)
+                    ticks += 1;
         }
         break;
     }
+    key->state = state;
+    key->ticks = ticks;
     return events;
 }
 
 static uint8_t skey_gesture_process(skey_t *key, const skey_group_t *group,
                                     uint8_t pressed) {
     uint8_t events = skey_scan_signal(key, group, pressed);
-    switch (skey_state_get(key->state, SKEY_STATE_MASK)) {
+    uint8_t state = key->state;
+    switch (skey_state_get(state, SKEY_STATE_MASK)) {
         case SKEY_STATE_PRESSED:
             // long press
-            if (!skey_flag_get(key->state, SKEY_FLAG_LONG_PRESSED)) {
+            if (!skey_flag_get(state, SKEY_FLAG_LONG_PRESSED)) {
                 if (key->ticks > group->long_press_expired_ticks) {
-                    skey_flag_set(key->state, SKEY_FLAG_LONG_PRESSED);
+                    skey_flag_set(state, SKEY_FLAG_LONG_PRESSED);
                     skey_event_set(events, SKEY_EVENT_LONG_PRESS);
                 }
             }
             // multi press
             if (skey_event_get(events, SKEY_EVENT_PRESS)) {
-                if (skey_flag_get(key->state, SKEY_FLAG_MULTI_PRESSED)) {
+                if (skey_flag_get(state, SKEY_FLAG_MULTI_PRESSED)) {
                     if (key->press_count < SKEY_MAX_COUNT)
                         key->press_count += 1;
                 } else {
                     key->press_count = 1;
-                    skey_flag_set(key->state, SKEY_FLAG_MULTI_PRESSED);
+                    skey_flag_set(state, SKEY_FLAG_MULTI_PRESSED);
                 }
             }
-            if (skey_flag_get(key->state, SKEY_FLAG_MULTI_PRESSED)) {
+            if (skey_flag_get(state, SKEY_FLAG_MULTI_PRESSED)) {
                 if (key->ticks > group->multi_press_timeout_ticks) {
-                    skey_flag_reset(key->state, SKEY_FLAG_MULTI_PRESSED);
+                    skey_flag_reset(state, SKEY_FLAG_MULTI_PRESSED);
                     skey_event_set(events, SKEY_EVENT_MULTI_PRESS_TIMEOUT);
                 }
             }
             break;
         case SKEY_STATE_RELEASED:
             // long press
-            if (skey_flag_get(key->state, SKEY_FLAG_LONG_PRESSED)) {
-                skey_flag_reset(key->state, SKEY_FLAG_LONG_PRESSED);
+            if (skey_flag_get(state, SKEY_FLAG_LONG_PRESSED)) {
+                skey_flag_reset(state, SKEY_FLAG_LONG_PRESSED);
                 skey_event_set(events, SKEY_EVENT_LONG_RELEASE);
             }
             // multi press
-            if (skey_flag_get(key->state, SKEY_FLAG_MULTI_PRESSED)) {
+            if (skey_flag_get(state, SKEY_FLAG_MULTI_PRESSED)) {
                 if (key->ticks > group->multi_release_timeout_ticks) {
-                    skey_flag_reset(key->state, SKEY_FLAG_MULTI_PRESSED);
+                    skey_flag_reset(state, SKEY_FLAG_MULTI_PRESSED);
                     skey_event_set(events, SKEY_EVENT_MULTI_RELEASE_TIMEOUT);
                 }
             } else
-                skey_state_set(key->state, SKEY_STATE_MASK, SKEY_STATE_IDLE);
+                skey_state_set(state, SKEY_STATE_MASK, SKEY_STATE_IDLE);
             break;
     }
+    key->state = state;
     return events;
 }
 
@@ -208,10 +207,12 @@ int skey_init_group(skey_group_t *group, const skey_group_config_t *config) {
     skey_check_param(config->event_cb);
     skey_check_param(config->callback_mode == SKEY_CALLBACK_MODE_IMMEDIATE ||
                      config->callback_mode == SKEY_CALLBACK_MODE_DEFERRED);
-    memset(group, 0, sizeof(skey_group_t));
     if (config->callback_mode == SKEY_CALLBACK_MODE_DEFERRED) {
         skey_check_param(config->queue_buffer);
         skey_check_param(skey_queue_size_valid(config->queue_size));
+    }
+    memset(group, 0, sizeof(skey_group_t));
+    if (config->callback_mode == SKEY_CALLBACK_MODE_DEFERRED) {
         group->queue.buffer = config->queue_buffer;
         group->queue.capacity = (uint8_t)(config->queue_size - 1);
     }
@@ -233,6 +234,9 @@ int skey_scan(skey_t keys[], uint8_t key_count, skey_group_t *group) {
     for (uint8_t i = 0; i < key_count; ++i) {
         skey_t *key = &keys[i];
         uint8_t pressed = group->read_cb(key->user_data);
+        if (pressed == 0 &&
+            skey_state_get(key->state, SKEY_STATE_MASK) == SKEY_STATE_IDLE)
+            continue;
         uint8_t events = skey_gesture_process(key, group, pressed);
         if (events == 0)
             continue;
