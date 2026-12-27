@@ -233,18 +233,19 @@ int skey_scan(skey_t keys[], uint8_t key_count, skey_group_t *group) {
     skey_check_param(group);
     int ret = 0;
     for (uint8_t i = 0; i < key_count; ++i) {
-        uint8_t pressed = group->read_cb(keys[i].user_data);
-        skey_message_t message;
-        message.events = skey_gesture_process(&keys[i], group, pressed);
-        message.press_count = keys[i].press_count;
-        message.user_data = keys[i].user_data;
-        if (message.events) {
-            if (group->callback_mode == SKEY_CALLBACK_MODE_IMMEDIATE) {
-                group->event_cb(message.events, message.press_count,
-                                message.user_data);
-            } else if (group->callback_mode == SKEY_CALLBACK_MODE_DEFERRED) {
-                ret += skey_queue_send(&group->queue, &message);
-            }
+        skey_t *key = &keys[i];
+        uint8_t pressed = group->read_cb(key->user_data);
+        uint8_t events = skey_gesture_process(key, group, pressed);
+        if (events == 0)
+            continue;
+        if (group->callback_mode == SKEY_CALLBACK_MODE_IMMEDIATE) {
+            group->event_cb(events, key->press_count, key->user_data);
+        } else {
+            skey_message_t message;
+            message.events = events;
+            message.press_count = key->press_count;
+            message.user_data = key->user_data;
+            ret += skey_queue_send(&group->queue, &message);
         }
     }
     return ret;
