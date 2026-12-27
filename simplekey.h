@@ -5,13 +5,9 @@
  * @file
  * @brief Public interface of SimpleKey.
  *
- * Declares the key object, the group that holds the callbacks and the
- * configuration shared by a set of keys, and the event queue a group uses. The
- * platform hooks live in simplekey_port.h.
- *
- * A group is set up with skey_init_group() and its keys with skey_init_key();
- * the keys are then driven by calling skey_scan() periodically and
- * skey_dispatch() to run the callbacks.
+ * Initialize each key with skey_init_key() and its shared settings with
+ * skey_init_group(). Call skey_scan() at a fixed interval. Immediate callbacks
+ * run during the scan. Deferred callbacks run when you call skey_dispatch().
  */
 
 #ifndef SIMPLEKEY_H
@@ -40,17 +36,17 @@ extern "C" {
 /**
  * @brief Tick counter type.
  *
- * Type of skey_t.ticks, skey_t.debounce_ticks and of all the tick duration
- * fields. It must be an unsigned integer type; SKEY_MAX_TICK is derived from
- * it, so the range of every tick value follows this typedef.
+ * One tick is one scan of a key. Keep this type unsigned when changing the
+ * range of the counters and timing settings.
  */
 typedef uint16_t skey_tick_t;
 
 /**
  * @brief Maximum value of the internal tick counters.
  *
- * Equal to the maximum value of skey_tick_t, so it follows the tick type.
- * skey_t.ticks stops increasing once it reaches this value.
+ * The state counter saturates here. A long-press or multi-press timeout
+ * threshold of SKEY_MAX_TICK can never be exceeded. Debounce uses >= and
+ * can still complete at this value.
  */
 #define SKEY_MAX_TICK                    ((skey_tick_t)(-1))
 /**
@@ -74,26 +70,24 @@ typedef uint16_t skey_tick_t;
  */
 #define SKEY_MIN_QUEUE_SIZE              (2)
 
-/** Press debounce confirmed; the key is considered pressed. */
+/** Confirmed press. The count already includes this press. */
 #define SKEY_EVENT_PRESS                 (1U << 0)
-/** Release debounce confirmed; the key is considered released. */
+/** Confirmed release. May coincide with SKEY_EVENT_LONG_RELEASE. */
 #define SKEY_EVENT_RELEASE               (1U << 1)
-/** The key stayed pressed for longer than long_press_expired_ticks. */
+/** Long-press threshold exceeded, once per confirmed press. */
 #define SKEY_EVENT_LONG_PRESS            (1U << 2)
-/** The key was released after a long press. */
+/** First confirmed release after SKEY_EVENT_LONG_PRESS. */
 #define SKEY_EVENT_LONG_RELEASE          (1U << 3)
-/** Multi-press wait while pressed exceeded multi_press_timeout_ticks. */
+/** The current sequence ended while the key was pressed. */
 #define SKEY_EVENT_MULTI_PRESS_TIMEOUT   (1U << 4)
-/** Multi-press wait while released exceeded multi_release_timeout_ticks. */
+/** The current sequence ended while released. Use press_count for clicks. */
 #define SKEY_EVENT_MULTI_RELEASE_TIMEOUT (1U << 5)
 
 /**
- * @brief Callback execution mode.
- *
- * Selects when the event callback runs.
+ * @brief Select when the event callback runs.
  */
 typedef enum {
-    /** Events are queued and executed later by skey_dispatch(). */
+    /** Queue messages for delivery by skey_dispatch(). */
     SKEY_CALLBACK_MODE_DEFERRED = 0,
     /** The callback runs in skey_scan() as soon as an event is raised. */
     SKEY_CALLBACK_MODE_IMMEDIATE,
@@ -107,36 +101,28 @@ typedef enum {
  * application.
  */
 typedef struct {
-    /**
-     * Internal tick counter of the current pressed or released state; it drives
-     * the long-press and timeout decisions, is managed by skey_scan() and
-     * saturates at SKEY_MAX_TICK.
-     */
+    /** Pressed or released state duration, saturated at SKEY_MAX_TICK. */
     volatile skey_tick_t ticks;
-    /**
-     * Internal tick counter of the current press or release debounce window;
-     * managed by skey_scan().
-     */
+    /** Elapsed scans in the current debounce window. */
     volatile skey_tick_t debounce_ticks;
     /**
-     * Number of presses within the current click sequence, reported to the
-     * event callback; managed by skey_scan().
+     * Confirmed presses in this sequence, capped at SKEY_MAX_COUNT. The final
+     * count persists until the first press of the next sequence sets it to 1.
      */
     volatile uint8_t press_count;
     /** Internal packed state and flags. */
     volatile uint8_t state;
-    /** User data passed to read_cb and event_cb for this key. */
+    /** Passed to both callbacks. Queued messages retain the pointer value. */
     void *user_data;
 } skey_t;
 
 /**
  * @brief Event queue message.
  *
- * One entry of a group's event queue, describing an event raised by skey_scan()
- * and not yet delivered by skey_dispatch().
+ * Snapshot of one key's flags, press count and user pointer from one scan.
  */
 typedef struct {
-    /** Bitwise OR of the SKEY_EVENT_* flags raised by the same scan. */
+    /** Bitwise OR of the SKEY_EVENT_* flags raised for this key. */
     uint8_t events;
     /** Number of presses in the click sequence the event belongs to. */
     uint8_t press_count;
@@ -147,42 +133,39 @@ typedef struct {
 /**
  * @brief Single-producer single-consumer event queue.
  *
- * The storage comes from the application through skey_group_config_t and is
- * referenced rather than copied, so it must stay valid for the lifetime of the
- * group.
+ * The group retains the buffer pointer supplied in skey_group_config_t.
+ * Keep the buffer valid for the group's lifetime.
  */
 typedef struct {
-    /** Message storage; points to the buffer passed in the configuration. */
+    /** Application-provided array of messages. */
     skey_message_t *buffer;
     /**
-     * Index mask derived from the configured queue size: buffer holds capacity
-     * + 1 elements and at most capacity messages can be queued.
+     * Buffer length minus one. This is both the maximum number of pending
+     * messages and the mask used to wrap the indices.
      */
     uint8_t capacity;
-    /** Index of the next message to write; managed by skey_scan(). */
+    /** Next slot for skey_scan() to fill. */
     volatile uint8_t write_index;
-    /** Index of the next message to read; managed by skey_dispatch(). */
+    /** Next slot for skey_dispatch() to read. */
     volatile uint8_t read_index;
 } skey_queue_t;
 
 /**
  * @brief Key group.
  *
- * A group is not a collection of keys: it holds the callbacks, the
- * configuration and the event queue that a set of keys share, while the keys
- * themselves are passed separately to skey_scan(). Create it with
- * skey_init_group() rather than filling it in by hand.
+ * Initialize the shared callbacks, timing settings and optional queue with
+ * skey_init_group(). Pass the key array separately to skey_scan().
  */
 typedef struct {
-    /** Read callback, called by skey_scan(); non-zero means pressed. */
+    /** Logical input sampled by skey_scan(). Nonzero means pressed. */
     uint8_t (*read_cb)(void *user_data);
     /** Event callback, called with the events of one key. */
     void (*event_cb)(uint8_t events, uint8_t press_count, void *user_data);
     /** Callback execution mode, copied from the configuration. */
     skey_callback_mode_t callback_mode;
-    /** Press debounce duration in ticks; 0 confirms on the first sample. */
+    /** Ticks before rechecking a press. Zero confirms immediately. */
     skey_tick_t press_debounce_ticks;
-    /** Release debounce duration in ticks; 0 confirms on the first sample. */
+    /** Ticks before rechecking a release. Zero confirms immediately. */
     skey_tick_t release_debounce_ticks;
     /** Pressed duration after which a long press is reported. */
     skey_tick_t long_press_expired_ticks;
@@ -197,50 +180,57 @@ typedef struct {
 /**
  * @brief Group initialization configuration.
  *
- * Passed to skey_init_group(), which copies every field except the queue
- * storage, which is referenced. No defaulting is applied: a field left at 0
- * keeps the value 0, so assign every field you rely on.
+ * Initialize all fields, including unused queue fields. A C99 designated
+ * initializer zeroes omitted fields. The library supplies no timing defaults.
+ *
+ * Debounce rechecks the input N scans after the first changed sample. Changes
+ * in between do not restart the window. A failed check credits the elapsed
+ * scans to the previous state. Gesture checks wait until debounce finishes.
+ *
+ * The confirmation scan counts as tick 1. With a steady input, the counter
+ * first exceeds N after N more scans. Zero can fire on confirmation and
+ * SKEY_MAX_TICK disables that threshold. Either multi-press timeout ends
+ * the sequence. Long-press detection is independent of both timeouts.
  */
 typedef struct {
     /**
-     * Read callback, called by skey_scan(); it must return the logical press
-     * state: non-zero while the key is pressed and 0 while it is released. The
-     * value is sampled on every scan, so it must stay non-zero while the key is
-     * held. An active-low button therefore has to be inverted here.
+     * Required. Return nonzero on every sample while pressed and 0 while
+     * released. Invert active-low inputs here.
      */
     uint8_t (*read_cb)(void *user_data);
     /**
-     * Event callback, called with the SKEY_EVENT_* flags, the press count and
-     * the user data of the key that raised the event.
+     * Required. Test each relevant SKEY_EVENT_* bit with & because a single
+     * call may report several flags for the same key.
      */
     void (*event_cb)(uint8_t events, uint8_t press_count, void *user_data);
-    /** Callback execution mode. */
+    /** Choose a defined mode. Zero selects deferred delivery. */
     skey_callback_mode_t callback_mode;
     /**
-     * Event queue storage; required in deferred mode and ignored in immediate
-     * mode.
+     * Dedicated message storage for deferred delivery. Use NULL in
+     * immediate mode.
      */
     skey_message_t *queue_buffer;
     /**
-     * Number of elements of queue_buffer: a power of two in
-     * [SKEY_MIN_QUEUE_SIZE, SKEY_MAX_QUEUE_SIZE].
+     * Deferred buffer length in elements, a power of two in
+     * [SKEY_MIN_QUEUE_SIZE, SKEY_MAX_QUEUE_SIZE]. Use 0 in immediate mode.
      */
     uint16_t queue_size;
-    /** Press debounce duration in ticks; 0 confirms on the first sample. */
+    /** Ticks before rechecking a press. Zero confirms immediately. */
     skey_tick_t press_debounce_ticks;
-    /** Release debounce duration in ticks; 0 confirms on the first sample. */
+    /** Ticks before rechecking a release. Zero confirms immediately. */
     skey_tick_t release_debounce_ticks;
-    /** Pressed duration after which a long press is reported. */
+    /** Long-press threshold measured from the confirmed press. */
     skey_tick_t long_press_expired_ticks;
     /**
-     * Multi-press wait while pressed, after which
-     * SKEY_EVENT_MULTI_PRESS_TIMEOUT is reported.
+     * Threshold from a confirmed press to SKEY_EVENT_MULTI_PRESS_TIMEOUT.
+     * Once it fires, releasing this key cannot produce a release timeout
+     * for the same sequence.
      */
     skey_tick_t multi_press_timeout_ticks;
     /**
-     * Multi-press wait while released, after which
-     * SKEY_EVENT_MULTI_RELEASE_TIMEOUT is reported; single, double and multi
-     * clicks are typically resolved here through the press count.
+     * Threshold from a confirmed release to SKEY_EVENT_MULTI_RELEASE_TIMEOUT
+     * while a sequence is open. Another confirmed press before this timeout
+     * adds to the same count.
      */
     skey_tick_t multi_release_timeout_ticks;
 } skey_group_config_t;
@@ -251,11 +241,11 @@ typedef struct {
  * The whole key state is cleared, so calling this function on an uninitialized
  * object is safe.
  *
- * @param key Key object; must not be NULL.
- * @param user_data Value passed back to read_cb and event_cb for this key; may
- *                  be NULL.
+ * @param key Key object to initialize in place.
+ * @param user_data Optional pointer passed to both callbacks. Keep its target
+ *                  valid until all uses, including deferred callbacks, finish.
  *
- * @return 0 on success; -1 if key is NULL.
+ * @return 0 on success, -1 if key is NULL.
  */
 int skey_init_key(skey_t *key, void *user_data);
 /**
@@ -263,65 +253,52 @@ int skey_init_key(skey_t *key, void *user_data);
  *
  * Copies the configuration into the group and empties its event queue.
  *
- * @param group Group object; must not be NULL, and its previous contents are
- *              discarded.
- * @param config Configuration to copy; must not be NULL and is only read.
+ * @param group Group to initialize in place. Previous messages are discarded.
+ * @param config Settings to copy into the group.
  *
  * @note config->read_cb and config->event_cb must not be NULL.
  * @note config->queue_buffer must not be NULL in SKEY_CALLBACK_MODE_DEFERRED
  *       mode, and config->queue_size must then be a power of two between
  *       SKEY_MIN_QUEUE_SIZE and SKEY_MAX_QUEUE_SIZE.
- * @note The queue fields are ignored in SKEY_CALLBACK_MODE_IMMEDIATE mode.
- * @note config->queue_buffer is referenced, not copied, so it must stay valid
- *       for the lifetime of the group. Every other field is copied, so config
- *       itself may be a temporary that goes out of scope afterwards.
+ * @note Initialization reads the queue fields in both modes. Only deferred
+ *       delivery uses the buffer. Keep it valid for the group's lifetime.
+ *       The config object itself may go out of scope after this call.
+ * @note The mode is not validated. An unknown value suppresses delivery.
  *
- * @return 0 on success; -1 if group or config is NULL, a callback is NULL, or
+ * @return 0 on success, -1 if group or config is NULL, a callback is NULL, or
  *         the queue fields are invalid in SKEY_CALLBACK_MODE_DEFERRED mode.
  */
 int skey_init_group(skey_group_t *group, const skey_group_config_t *config);
 /**
  * @brief Scan key states and generate key events.
  *
- * Reads every key through the group's read_cb, advances its state machine, and
- * reports the resulting events, which are a bitwise OR of the SKEY_EVENT_*
- * flags.
+ * Visit keys in increasing array index order. Each key with events produces
+ * one immediate callback before the next key is read, or one deferred message.
+ * A full queue drops the new message. Key state still advances.
  *
- * With SKEY_CALLBACK_MODE_IMMEDIATE the callback is executed as soon as an
- * event is generated; with SKEY_CALLBACK_MODE_DEFERRED the events are pushed
- * into the group's event queue for skey_dispatch().
+ * @param keys Array of keys initialized with skey_init_key().
+ * @param key_count Number of keys to scan. Zero skips the scan.
+ * @param group Initialized key group.
+ * @return -1 if keys or group is NULL. Otherwise the number of messages
+ *         dropped by this call, always 0 in immediate mode.
  *
- * @param keys Array of key objects; must not be NULL and every element must
- *             have been initialized with skey_init_key().
- * @param key_count Number of keys in keys.
- * @param group Group the keys belong to; must not be NULL.
- * @return Number of events dropped because the event queue was full; always 0
- *         in immediate mode. -1 if keys or group is NULL.
- *
- * @note Call this function periodically at a fixed period: press, release, long
- *       press and multi-press timeouts are all measured in ticks.
- * @note For a given group, only one execution context may call this function at
- *       a time: the key state is not internally synchronized and the event
- *       queue is single-producer. Different groups are independent of each
- *       other.
+ * @note Scan at a fixed period. Use one non-reentrant scanner per group and
+ *       avoid concurrent access to the same key across groups.
  */
 int skey_scan(skey_t keys[], uint8_t key_count, skey_group_t *group);
 /**
  * @brief Process queued events and run the event callback.
  *
- * Drains at most max_event_count events from the group's event queue. Only
- * applicable to SKEY_CALLBACK_MODE_DEFERRED.
+ * In deferred mode, deliver queued messages in FIFO order, one callback per
+ * message. Stop when the queue is empty or the limit is reached.
  *
- * @param max_event_count Maximum number of events processed by this call.
- * @param group Group the keys belong to; must not be NULL.
+ * @param max_event_count Message limit for this call. Zero does no work.
+ * @param group Initialized key group.
  *
- * @return 0 on success; -1 if group is NULL.
+ * @return -1 if group is NULL, otherwise 0 regardless of messages delivered.
  *
- * @note For a given group, only one execution context may call this function at
- *       a time: it is the single-consumer side of the group's event queue,
- *       while skey_scan() is the producer.
- * @note Different groups are independent of each other and may be dispatched
- *       from different execution contexts.
+ * @note Use one non-reentrant dispatcher per group. If scanning and dispatch
+ *       can overlap, see the requirements in simplekey_port.h.
  */
 int skey_dispatch(uint8_t max_event_count, skey_group_t *group);
 

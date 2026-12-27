@@ -12,7 +12,7 @@
 
 #define skey_is_pow2(param)         (!(param == 0 || param & (param - 1)))
 
-// state: 0-2 bits
+// state: 0..2 bits
 #define SKEY_STATE_IDLE             0
 #define SKEY_STATE_PRESS_DEBOUNCE   1
 #define SKEY_STATE_PRESSED          2
@@ -21,7 +21,7 @@
 #define SKEY_STATE_SHIFT            0
 #define SKEY_STATE_MASK             0x07U
 
-// flags: 3-4 bits
+// flag: 3..4 bits
 #define SKEY_FLAG_LONG_PRESSED      0
 #define SKEY_FLAG_MULTI_PRESSED     1
 #define SKEY_FLAG_SHIFT             3

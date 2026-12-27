@@ -3,35 +3,33 @@
 
 /**
  * @file
- * @brief Platform hooks of SimpleKey: the queue ordering barriers.
+ * @brief Queue ordering hooks for deferred callbacks.
  *
- * This file belongs to the application: adapt it to the target and keep it
- * across library updates. To keep it outside the library tree, define
- * SKEY_PORT_HEADER to its name.
+ * The defaults suffice when scanning and dispatch run serially. If they can
+ * overlap, the platform must guarantee atomic index accesses and order the
+ * slot and index accesses at both compiler and hardware levels. Volatile
+ * indices alone do not provide portable thread synchronization. Serialize
+ * access externally if the platform cannot provide these guarantees.
+ *
+ * Define SKEY_PORT_HEADER to use an application-provided header instead.
  */
 
 #ifndef SIMPLEKEY_PORT_H
 #define SIMPLEKEY_PORT_H
 
 /**
- * @brief Ordering barrier between a queued event and its index.
+ * @brief Order a successful index check before accessing the slot.
  *
- * Called after a queue index load and before touching the data it protects.
- *
- * @note The default no-op is enough on a single core. A multi-core target needs
- *       a real acquire barrier (e.g. CMSIS __DMB()): volatile alone provides no
- *       ordering, so a core could observe an index before the event.
+ * The producer checks for space before reusing a slot. The consumer checks
+ * for a published message before reading it.
  */
 #define SKEY_ACQUIRE() ((void)0)
 
 /**
- * @brief Ordering barrier before a queue index is stored.
+ * @brief Order the slot access before advancing the local index.
  *
- * Called before the index that publishes a queued event is written, so the
- * event is visible first.
- *
- * @note The default no-op is enough on a single core; a multi-core target needs
- *       a real release barrier. Keep it consistent with SKEY_ACQUIRE().
+ * The producer publishes the message via write_index. The consumer releases
+ * the slot for reuse via read_index after copying the message.
  */
 #define SKEY_RELEASE() ((void)0)
 
