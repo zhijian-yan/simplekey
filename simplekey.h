@@ -96,9 +96,9 @@ typedef enum {
 /**
  * @brief Key object.
  *
- * Create it with skey_init_key(). Apart from user_data, every field is internal
- * state maintained by skey_scan() and must be treated as read-only by the
- * application.
+ * Initialize with skey_init_key(). Treat all fields except user_data as
+ * read-only. Do not read internal state concurrently with skey_scan().
+ * Deferred callbacks receive the flags and count saved at scan time.
  */
 typedef struct {
     /** Pressed or released state duration, saturated at SKEY_MAX_TICK. */
@@ -133,8 +133,8 @@ typedef struct {
 /**
  * @brief Single-producer single-consumer event queue.
  *
- * The group retains the buffer pointer supplied in skey_group_config_t.
- * Keep the buffer valid for the group's lifetime.
+ * In deferred mode the group retains the buffer pointer supplied in
+ * skey_group_config_t. Keep the buffer valid while the group uses it.
  */
 typedef struct {
     /** Application-provided array of messages. */
@@ -173,19 +173,21 @@ typedef struct {
     skey_tick_t multi_press_timeout_ticks;
     /** Multi-press wait while released. */
     skey_tick_t multi_release_timeout_ticks;
-    /** Event queue holding the events not yet delivered by skey_dispatch(). */
+    /** Pending messages for skey_dispatch(). Unused in immediate mode. */
     skey_queue_t queue;
 } skey_group_t;
 
 /**
  * @brief Group initialization configuration.
  *
- * Initialize all fields, including unused queue fields. A C99 designated
- * initializer zeroes omitted fields. The library supplies no timing defaults.
+ * A C99 designated initializer zeroes omitted fields. Zero selects deferred
+ * delivery for callback_mode and is a valid value for each timing setting.
+ * Only deferred mode requires queue_buffer and queue_size.
  *
  * Debounce rechecks the input N scans after the first changed sample. Changes
- * in between do not restart the window. A failed check credits the elapsed
- * scans to the previous state. Gesture checks wait until debounce finishes.
+ * in between do not restart the window. A failed check credits N + 1 scans
+ * to the previous state, including the recheck, capped at SKEY_MAX_TICK.
+ * Gesture checks wait until debounce finishes.
  *
  * The confirmation scan counts as tick 1. With a steady input, the counter
  * first exceeds N after N more scans. Zero can fire on confirmation and
@@ -203,16 +205,13 @@ typedef struct {
      * call may report several flags for the same key.
      */
     void (*event_cb)(uint8_t events, uint8_t press_count, void *user_data);
-    /** Choose a defined mode. Zero selects deferred delivery. */
+    /** Must be SKEY_CALLBACK_MODE_DEFERRED or SKEY_CALLBACK_MODE_IMMEDIATE. */
     skey_callback_mode_t callback_mode;
-    /**
-     * Dedicated message storage for deferred delivery. Use NULL in
-     * immediate mode.
-     */
+    /** Required for deferred delivery. Ignored in immediate mode. */
     skey_message_t *queue_buffer;
     /**
      * Deferred buffer length in elements, a power of two in
-     * [SKEY_MIN_QUEUE_SIZE, SKEY_MAX_QUEUE_SIZE]. Use 0 in immediate mode.
+     * [SKEY_MIN_QUEUE_SIZE, SKEY_MAX_QUEUE_SIZE]. Ignored in immediate mode.
      */
     uint16_t queue_size;
     /** Ticks before rechecking a press. Zero confirms immediately. */
@@ -251,29 +250,32 @@ int skey_init_key(skey_t *key, void *user_data);
 /**
  * @brief Initialize a group from a configuration.
  *
- * Copies the configuration into the group and empties its event queue.
+ * Validate the configuration before modifying the group. Success replaces
+ * the settings and discards pending messages. Failure leaves the group and
+ * its queued messages unchanged. Neither case resets individual keys.
  *
- * @param group Group to initialize in place. Previous messages are discarded.
+ * @param group Group to initialize in place.
  * @param config Settings to copy into the group.
  *
  * @note config->read_cb and config->event_cb must not be NULL.
  * @note config->queue_buffer must not be NULL in SKEY_CALLBACK_MODE_DEFERRED
  *       mode, and config->queue_size must then be a power of two between
  *       SKEY_MIN_QUEUE_SIZE and SKEY_MAX_QUEUE_SIZE.
- * @note Initialization reads the queue fields in both modes. Only deferred
- *       delivery uses the buffer. Keep it valid for the group's lifetime.
- *       The config object itself may go out of scope after this call.
- * @note The mode is not validated. An unknown value suppresses delivery.
+ * @note Immediate mode ignores both queue fields. In deferred mode, keep the
+ *       buffer valid while the group uses it. The config object itself may
+ *       go out of scope after this call.
  *
- * @return 0 on success, -1 if group or config is NULL, a callback is NULL, or
- *         the queue fields are invalid in SKEY_CALLBACK_MODE_DEFERRED mode.
+ * @return 0 on success, -1 if group, config or either callback is NULL,
+ *         callback_mode is invalid or the deferred queue settings are invalid.
  */
 int skey_init_group(skey_group_t *group, const skey_group_config_t *config);
 /**
  * @brief Scan key states and generate key events.
  *
- * Visit keys in increasing array index order. Each key with events produces
- * one immediate callback before the next key is read, or one deferred message.
+ * Call read_cb once per key in increasing array index order. If an idle
+ * key is still released, skip further processing for that key.
+ * A key with events produces one immediate callback before the next key
+ * is read, or one deferred message. Both carry all flags for that key.
  * A full queue drops the new message. Key state still advances.
  *
  * @param keys Array of keys initialized with skey_init_key().

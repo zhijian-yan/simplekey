@@ -83,7 +83,9 @@ int main(void) {
 }
 ```
 
-`read_cb` must return the current logical state on every scan, nonzero throughout a press and zero while released. `skey_scan()` visits keys in increasing array index order. Each key produces at most one message per scan. Its `events` field combines the flags for that key with bitwise OR. For example, releasing a held key after a long press sets both `SKEY_EVENT_RELEASE` and `SKEY_EVENT_LONG_RELEASE`. Test each bit with `&`.
+`skey_scan()` calls `read_cb` once per key in increasing array index order. Return nonzero throughout a press and zero while released. The scanner samples idle keys too. If an idle key is still released, the scanner moves on to the next key.
+
+A key with no events produces no callback or queued message. All flags raised for one key in a scan share one immediate callback or one deferred message. For example, a confirmed release after a long press sets both `SKEY_EVENT_RELEASE` and `SKEY_EVENT_LONG_RELEASE` in `events`. Test each bit with `&`.
 
 ### Recognizing clicks and long presses
 
@@ -100,7 +102,7 @@ Long-press detection runs independently. A long press leaves the sequence open i
 
 ### Timing and debounce
 
-One scan of a key advances time by one tick. This table assumes a steady signal and a fixed 10 ms scan period. A physical edge can take up to one additional scan period to be sampled.
+One tick is one scan period. This table assumes a steady signal and a fixed 10 ms scan period. A physical edge can take up to one additional scan period to be sampled.
 
 | Setting | Example | When it takes effect |
 | --- | ---: | --- |
@@ -110,25 +112,29 @@ One scan of a key advances time by one tick. This table assumes a steady signal 
 | `multi_press_timeout_ticks` | 30 | End an open sequence 300 ms after the confirmed press |
 | `multi_release_timeout_ticks` | 30 | End an open sequence 300 ms after the confirmed release |
 
-**Debounce** rechecks the input N scan periods after the first changed sample. Intermediate changes do not restart the window. Zero confirms the edge on the first sample. Gesture checks pause during debounce. If the check fails, the key reports no edge and credits the elapsed scans to the previous state. A long press or timeout may therefore be reported late, on the recheck.
+**Debounce** rechecks the input N scan periods after the first changed sample. Intermediate changes do not restart the window. Zero confirms the edge on the first sample. Gesture checks pause during debounce.
+
+If the input has reverted at the recheck, the scanner reports no edge. It credits all N + 1 scans, from the first changed sample through the recheck, to the previous state, up to `SKEY_MAX_TICK`. For example, suppose `release_debounce_ticks = 2` and the key has been pressed for 10 ticks when the first released sample arrives. If the key reads pressed again two periods later, `ticks` advances from 10 to 13. A long press or timeout can fire on that same scan if the counter has exceeded its threshold.
 
 **Long presses and both timeouts** use `ticks > N`. The confirmation scan already counts as tick 1, so zero can fire on confirmation and N fires N periods later if the state persists. The counter saturates at `SKEY_MAX_TICK`, the maximum of `skey_tick_t` (default `uint16_t`). Setting any of these three thresholds to that maximum disables the corresponding check. Debounce uses `>=` and still completes at the maximum.
 
 ### Configuration and queues
 
-Use a designated initializer for `skey_group_config_t` to zero omitted fields. The library supplies no timing defaults. A zero `callback_mode` selects deferred delivery. Initialization does not validate the enum, and an unknown mode suppresses delivery.
+Use a C99 designated initializer for `skey_group_config_t` to zero omitted fields. The library supplies no timing defaults. Both `read_cb` and `event_cb` are required. Only the following two values of `callback_mode` are valid. Omitting the field selects deferred delivery (zero).
 
-* `SKEY_CALLBACK_MODE_IMMEDIATE` calls `event_cb` before reading the next key. Skip dispatch. Initialization still reads the queue fields, so initialize them to `NULL` and 0.
-* `SKEY_CALLBACK_MODE_DEFERRED` queues the flags, count and `user_data` pointer together. Set `queue_size` to a power of two from 2 through 256, measured in `skey_message_t` elements. One slot stays free, so 16 elements hold 15 messages. A full queue drops the new message and the key state still advances.
+* `SKEY_CALLBACK_MODE_IMMEDIATE` calls `event_cb` before reading the next key. Skip `skey_dispatch()`. Initialization ignores `queue_buffer` and `queue_size`, so you can omit both fields.
+* `SKEY_CALLBACK_MODE_DEFERRED` queues the flags, count and `user_data` pointer together. Supply `queue_buffer` and set `queue_size` to a power of two from 2 through 256, measured in `skey_message_t` elements. One slot stays free, so 16 elements hold 15 messages. A full queue drops the new message and the key state still advances.
 
-The configuration object may go out of scope after initialization. Give the group its own buffer for its lifetime. Keep any object referenced by `user_data` alive through the last scan and deferred callback that use it.
+`skey_init_group()` validates the configuration first. Successful reinitialization replaces the settings and discards pending messages. If validation fails, the previous settings and queued messages remain intact. Initializing a group leaves individual key states unchanged.
+
+The configuration object may go out of scope after initialization. In deferred mode, give the group its own buffer and keep it valid while the group uses it. Keep any object referenced by `user_data` alive through the last scan and deferred callback that use it.
 
 ### Return values
 
 | Function | Return value |
 | --- | --- |
 | `skey_init_key` | 0 on success, -1 for a null `key`. `user_data` may be null |
-| `skey_init_group` | 0 on success, -1 for a null group, configuration or callback, or invalid deferred queue settings |
+| `skey_init_group` | 0 on success, -1 for a null group, configuration or callback, an invalid callback mode or invalid queue settings in deferred mode |
 | `skey_scan` | Messages dropped by this call, always 0 on success in immediate mode. -1 for a null `keys` or `group` |
 | `skey_dispatch` | Delivers up to `max_event_count` messages in FIFO order. Zero requests none. Returns -1 for a null `group` and 0 otherwise |
 
@@ -136,7 +142,9 @@ The configuration object may go out of scope after initialization. Give the grou
 
 ### Concurrency
 
-Use a single scanner and a single dispatcher per group. Neither may reenter itself. Give independent groups separate keys and buffers. If an interrupt scans and the main loop dispatches, finish initialization before enabling the interrupt. Ensure `read_cb` and any immediate callback can run in that interrupt.
+Use a single scanner and a single dispatcher per group. Neither may reenter itself. Give independent groups separate keys and buffers. Avoid accessing internal key state from another context during a scan. Deferred callbacks receive the flags and press count captured when the message was queued.
+
+If an interrupt scans and the main loop dispatches, finish initialization before enabling the interrupt. Ensure `read_cb` and any immediate callback can run in that interrupt.
 
 ### Platform hooks
 
