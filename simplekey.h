@@ -44,44 +44,43 @@ typedef uint16_t skey_tick_t;
 /**
  * @brief Maximum value of the internal tick counters.
  *
- * The state counter saturates here. A long-press or multi-press timeout
- * threshold of SKEY_MAX_TICK can never be exceeded. Debounce uses >= and
+ * The state counter saturates here. Set the long-press threshold or either
+ * multi-press timeout to SKEY_MAX_TICK to disable it. Debounce uses >= and
  * can still complete at this value.
  */
-#define SKEY_MAX_TICK                    ((skey_tick_t)(-1))
+#define SKEY_MAX_TICK                       ((skey_tick_t)(-1))
 /**
  * @brief Maximum value of the press counter.
  *
- * skey_t.press_count stops increasing once it reaches this value, so a longer
- * click sequence is still reported as SKEY_MAX_COUNT presses.
+ * skey_t.press_count saturates at SKEY_MAX_PRESS_COUNT.
  */
-#define SKEY_MAX_COUNT                   (0xFF)
+#define SKEY_MAX_PRESS_COUNT                (0xFF)
 /**
  * @brief Maximum number of elements of a queue buffer.
  *
  * @note The ring buffer always leaves one slot free, so a queue created with
  *       this size holds at most 255 messages.
  */
-#define SKEY_MAX_QUEUE_SIZE              (256)
+#define SKEY_MAX_QUEUE_SIZE                 (256)
 /**
  * @brief Minimum number of elements of a queue buffer.
  *
  * @note A queue created with this size holds at most one message.
  */
-#define SKEY_MIN_QUEUE_SIZE              (2)
+#define SKEY_MIN_QUEUE_SIZE                 (2)
 
 /** Confirmed press. The count already includes this press. */
-#define SKEY_EVENT_PRESS                 (1U << 0)
-/** Confirmed release. May coincide with SKEY_EVENT_LONG_RELEASE. */
-#define SKEY_EVENT_RELEASE               (1U << 1)
-/** Long-press threshold exceeded, once per confirmed press. */
-#define SKEY_EVENT_LONG_PRESS            (1U << 2)
-/** First confirmed release after SKEY_EVENT_LONG_PRESS. */
-#define SKEY_EVENT_LONG_RELEASE          (1U << 3)
-/** The current sequence ended while the key was pressed. */
-#define SKEY_EVENT_MULTI_PRESS_TIMEOUT   (1U << 4)
-/** The current sequence ended while released. Use press_count for clicks. */
-#define SKEY_EVENT_MULTI_RELEASE_TIMEOUT (1U << 5)
+#define SKEY_EVENT_PRESS                    (1U << 0)
+/** Confirmed release. May coincide with SKEY_EVENT_LONG_PRESS_END. */
+#define SKEY_EVENT_RELEASE                  (1U << 1)
+/** The pressed duration first exceeded the long-press threshold. */
+#define SKEY_EVENT_LONG_PRESS_START         (1U << 2)
+/** First confirmed release after SKEY_EVENT_LONG_PRESS_START. */
+#define SKEY_EVENT_LONG_PRESS_END           (1U << 3)
+/** The multi-press sequence ended because the key was held too long. */
+#define SKEY_EVENT_MULTI_PRESS_HOLD_TIMEOUT (1U << 4)
+/** The gap after release ended the sequence. Use press_count for clicks. */
+#define SKEY_EVENT_MULTI_PRESS_GAP_TIMEOUT  (1U << 5)
 
 /**
  * @brief Select when the event callback runs.
@@ -106,8 +105,8 @@ typedef struct {
     /** Elapsed scans in the current debounce window. */
     skey_tick_t debounce_ticks;
     /**
-     * Confirmed presses in this sequence, capped at SKEY_MAX_COUNT. The final
-     * count persists until the first press of the next sequence sets it to 1.
+     * Confirmed presses in this sequence, capped at SKEY_MAX_PRESS_COUNT.
+     * The count stays at its final value until the next sequence starts at 1.
      */
     uint8_t press_count;
     /** Internal packed state and flags. */
@@ -167,12 +166,12 @@ typedef struct {
     skey_tick_t press_debounce_ticks;
     /** Ticks before rechecking a release. Zero confirms immediately. */
     skey_tick_t release_debounce_ticks;
-    /** Pressed duration after which a long press is reported. */
-    skey_tick_t long_press_expired_ticks;
-    /** Multi-press wait while pressed. */
-    skey_tick_t multi_press_timeout_ticks;
-    /** Multi-press wait while released. */
-    skey_tick_t multi_release_timeout_ticks;
+    /** Threshold for starting a long press. */
+    skey_tick_t long_press_threshold_ticks;
+    /** Multi-press timeout while the key is held. */
+    skey_tick_t multi_press_hold_timeout_ticks;
+    /** Multi-press timeout while waiting for the next press. */
+    skey_tick_t multi_press_gap_timeout_ticks;
     /** Pending messages for skey_dispatch(). Unused in immediate mode. */
     skey_queue_t queue;
 } skey_group_t;
@@ -191,8 +190,10 @@ typedef struct {
  *
  * The confirmation scan counts as tick 1. With a steady input, the counter
  * first exceeds N after N more scans. Zero can fire on confirmation and
- * SKEY_MAX_TICK disables that threshold. Either multi-press timeout ends
- * the sequence. Long-press detection is independent of both timeouts.
+ * SKEY_MAX_TICK disables that threshold.
+ *
+ * The first confirmed press starts a multi-press sequence. Either timeout
+ * ends it. Long-press detection is independent of both timeouts.
  */
 typedef struct {
     /**
@@ -218,20 +219,19 @@ typedef struct {
     skey_tick_t press_debounce_ticks;
     /** Ticks before rechecking a release. Zero confirms immediately. */
     skey_tick_t release_debounce_ticks;
-    /** Long-press threshold measured from the confirmed press. */
-    skey_tick_t long_press_expired_ticks;
+    /** Ticks from a confirmed press to SKEY_EVENT_LONG_PRESS_START. */
+    skey_tick_t long_press_threshold_ticks;
     /**
-     * Threshold from a confirmed press to SKEY_EVENT_MULTI_PRESS_TIMEOUT.
-     * Once it fires, releasing this key cannot produce a release timeout
-     * for the same sequence.
+     * Ticks from each confirmed press to SKEY_EVENT_MULTI_PRESS_HOLD_TIMEOUT.
+     * A hold timeout prevents a gap timeout for the same sequence.
      */
-    skey_tick_t multi_press_timeout_ticks;
+    skey_tick_t multi_press_hold_timeout_ticks;
     /**
-     * Threshold from a confirmed release to SKEY_EVENT_MULTI_RELEASE_TIMEOUT
-     * while a sequence is open. Another confirmed press before this timeout
+     * Ticks from a confirmed release to SKEY_EVENT_MULTI_PRESS_GAP_TIMEOUT
+     * while a sequence is active. A new press confirmed before this timeout
      * adds to the same count.
      */
-    skey_tick_t multi_release_timeout_ticks;
+    skey_tick_t multi_press_gap_timeout_ticks;
 } skey_group_config_t;
 
 /**
@@ -294,7 +294,7 @@ int skey_scan(skey_t keys[], uint8_t key_count, skey_group_t *group);
  * In deferred mode, deliver queued messages in FIFO order, one callback per
  * message. Stop when the queue is empty or the limit is reached.
  *
- * @param max_event_count Message limit for this call. Zero does no work.
+ * @param max_message_count Message limit for this call. Zero does no work.
  * @param group Initialized key group.
  *
  * @return -1 if group is NULL, otherwise 0 regardless of messages delivered.
@@ -302,7 +302,7 @@ int skey_scan(skey_t keys[], uint8_t key_count, skey_group_t *group);
  * @note Use one non-reentrant dispatcher per group. If scanning and dispatch
  *       can overlap, see the requirements in simplekey_port.h.
  */
-int skey_dispatch(uint8_t max_event_count, skey_group_t *group);
+int skey_dispatch(uint8_t max_message_count, skey_group_t *group);
 
 #ifdef __cplusplus
 }

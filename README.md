@@ -14,21 +14,17 @@
 
 ## Features
 
-* Fixed-period scanning driven by the application, with independent state for each key
-* Shared callbacks, timing settings and an optional event queue per group
-* Separate press and release debounce intervals, with zero for immediate confirmation
-* Press, release, long press, long release and multi-press timeouts while pressed or released
-* A press count with each message for recognizing single, double and multiple clicks
-* Immediate callbacks or deferred delivery, with each scan reporting messages dropped due to a full queue
+* Fixed-period scanning with separate press and release debounce times
+* Press, release and long-press events with a count for single, double and multiple clicks
+* Independent key states with timing and callbacks shared within each group
+* Immediate callbacks or deferred delivery through a fixed-size queue
 * C99 with no OS dependency or dynamic allocation
 
 ## Usage
 
 ### Quick start
 
-Compile [simplekey.c](simplekey.c) and include [simplekey.h](simplekey.h). This loop scans two active-low buttons every 10 ms, then dispatches their messages. Both calls run in one context, so the default port hooks suffice.
-
-Provide three application functions. `wait_for_10ms_tick()` waits for the next fixed 10 ms tick, `gpio_get_level()` reads a pin, and `handle_clicks()` handles each completed click count for that pin. The example treats any dropped message as an error.
+Compile [simplekey.c](simplekey.c), include [simplekey.h](simplekey.h) and implement the three `extern` functions below. The example scans two active-low buttons every 10 ms and reports the click count for each pin.
 
 ```c
 #include "simplekey.h"
@@ -49,7 +45,7 @@ static uint8_t key_read_cb(void *user_data) {
 }
 
 static void key_event_cb(uint8_t events, uint8_t press_count, void *user_data) {
-    if (events & SKEY_EVENT_MULTI_RELEASE_TIMEOUT)
+    if (events & SKEY_EVENT_MULTI_PRESS_GAP_TIMEOUT)
         handle_clicks(*(const int *)user_data, press_count);
 }
 
@@ -62,9 +58,9 @@ int main(void) {
         .queue_size = sizeof queue_buffer / sizeof queue_buffer[0],
         .press_debounce_ticks = 1,
         .release_debounce_ticks = 1,
-        .long_press_expired_ticks = 100,
-        .multi_press_timeout_ticks = 30,
-        .multi_release_timeout_ticks = 30,
+        .long_press_threshold_ticks = 100,
+        .multi_press_hold_timeout_ticks = 30,
+        .multi_press_gap_timeout_ticks = 30,
     };
 
     for (int i = 0; i < KEY_COUNT; ++i) {
@@ -83,83 +79,39 @@ int main(void) {
 }
 ```
 
-`skey_scan()` calls `read_cb` once per key in increasing array index order. Return nonzero throughout a press and zero while released. The scanner samples idle keys too. If an idle key is still released, the scanner moves on to the next key.
+### Events and timing
 
-A key with no events produces no callback or queued message. All flags raised for one key in a scan share one immediate callback or one deferred message. For example, a confirmed release after a long press sets both `SKEY_EVENT_RELEASE` and `SKEY_EVENT_LONG_RELEASE` in `events`. Test each bit with `&`.
+Each scan calls `read_cb` once per key. Return nonzero while pressed and zero while released. Test `events` with `&` because one callback can carry several events for the same key.
 
-### Recognizing clicks and long presses
-
-Each confirmed press raises `SKEY_EVENT_PRESS`. The first sets `press_count` to 1. Further presses in the same sequence increment it up to `SKEY_MAX_COUNT` (255). **The first of the two multi-press timeouts to fire ends the sequence.** The count persists until the first confirmed press of the next sequence.
-
-| Action with the example settings | Result |
+| Event | Trigger with the example settings |
 | --- | --- |
-| Tap once and stay released for 300 ms after confirmation | Dispatching the release timeout calls `handle_clicks(pin, 1)` for a single click |
-| Tap twice, confirming the second press before the first release times out | The sequence times out 300 ms after the second confirmed release. Dispatch calls `handle_clicks(pin, 2)` for a double click |
-| Hold for 300 ms after the confirmed press | `SKEY_EVENT_MULTI_PRESS_TIMEOUT` ends the sequence. Releasing the key later cannot generate `SKEY_EVENT_MULTI_RELEASE_TIMEOUT` for that sequence |
-| Keep holding until 1 s after the confirmed press | `SKEY_EVENT_LONG_PRESS` fires once. The next confirmed release also raises `SKEY_EVENT_LONG_RELEASE` |
+| `SKEY_EVENT_PRESS` | Confirmed press. `press_count` starts at 1 per sequence and increments up to 255 |
+| `SKEY_EVENT_RELEASE` | Confirmed release |
+| `SKEY_EVENT_LONG_PRESS_START` | Held for 1 s after a confirmed press, once per press |
+| `SKEY_EVENT_LONG_PRESS_END` | Confirmed release after a long press, together with `SKEY_EVENT_RELEASE` |
+| `SKEY_EVENT_MULTI_PRESS_HOLD_TIMEOUT` | Held for 300 ms after a confirmed press |
+| `SKEY_EVENT_MULTI_PRESS_GAP_TIMEOUT` | Still released 300 ms after a confirmed release during an active sequence |
 
-Long-press detection runs independently. A long press leaves the sequence open if neither timeout has fired. For example, setting the pressed timeout above the long-press threshold can allow a release timeout after a long press.
+**The first timeout ends the sequence.** The example uses `press_count` to report clicks only on a gap timeout. Long-press detection continues even after a hold timeout.
 
-### Timing and debounce
+One tick is one scan period. Debounce rechecks the input N periods after the first changed sample (10 ms here). Further changes do not restart the window. A zero delay confirms the change immediately.
 
-One tick is one scan period. This table assumes a steady signal and a fixed 10 ms scan period. A physical edge can take up to one additional scan period to be sampled.
+Long presses and timeouts count from confirmation. A threshold of 0 triggers on confirmation. `SKEY_MAX_TICK` disables that threshold.
 
-| Setting | Example | When it takes effect |
-| --- | ---: | --- |
-| `press_debounce_ticks` | 1 | Confirm a press if still pressed 10 ms after the first pressed sample |
-| `release_debounce_ticks` | 1 | Confirm a release if still released 10 ms after the first released sample |
-| `long_press_expired_ticks` | 100 | Report a long press 1 s after the confirmed press |
-| `multi_press_timeout_ticks` | 30 | End an open sequence 300 ms after the confirmed press |
-| `multi_release_timeout_ticks` | 30 | End an open sequence 300 ms after the confirmed release |
+### Callbacks and queues
 
-**Debounce** rechecks the input N scan periods after the first changed sample. Intermediate changes do not restart the window. Zero confirms the edge on the first sample. Gesture checks pause during debounce.
+* `SKEY_CALLBACK_MODE_IMMEDIATE` runs `event_cb` in `skey_scan()`. No queue or dispatcher is needed.
+* `SKEY_CALLBACK_MODE_DEFERRED` queues events, `press_count` and `user_data`. Call `skey_dispatch(n, &group)` to deliver up to `n` messages in FIFO order.
 
-If the input has reverted at the recheck, the scanner reports no edge. It credits all N + 1 scans, from the first changed sample through the recheck, to the previous state, up to `SKEY_MAX_TICK`. For example, suppose `release_debounce_ticks = 2` and the key has been pressed for 10 ticks when the first released sample arrives. If the key reads pressed again two periods later, `ticks` advances from 10 to 13. A long press or timeout can fire on that same scan if the counter has exceeded its threshold.
-
-**Long presses and both timeouts** use `ticks > N`. The confirmation scan already counts as tick 1, so zero can fire on confirmation and N fires N periods later if the state persists. The counter saturates at `SKEY_MAX_TICK`, the maximum of `skey_tick_t` (default `uint16_t`). Setting any of these three thresholds to that maximum disables the corresponding check. Debounce uses `>=` and still completes at the maximum.
-
-### Configuration and queues
-
-Use a C99 designated initializer for `skey_group_config_t` to zero omitted fields. The library supplies no timing defaults. Both `read_cb` and `event_cb` are required. Only the following two values of `callback_mode` are valid. Omitting the field selects deferred delivery (zero).
-
-* `SKEY_CALLBACK_MODE_IMMEDIATE` calls `event_cb` before reading the next key. Skip `skey_dispatch()`. Initialization ignores `queue_buffer` and `queue_size`, so you can omit both fields.
-* `SKEY_CALLBACK_MODE_DEFERRED` queues the flags, count and `user_data` pointer together. Supply `queue_buffer` and set `queue_size` to a power of two from 2 through 256, measured in `skey_message_t` elements. One slot stays free, so 16 elements hold 15 messages. A full queue drops the new message and the key state still advances.
-
-`skey_init_group()` validates the configuration first. Successful reinitialization replaces the settings and discards pending messages. If validation fails, the previous settings and queued messages remain intact. Initializing a group leaves individual key states unchanged.
-
-The configuration object may go out of scope after initialization. In deferred mode, give the group its own buffer and keep it valid while the group uses it. Keep any object referenced by `user_data` alive through the last scan and deferred callback that use it.
-
-### Return values
-
-| Function | Return value |
-| --- | --- |
-| `skey_init_key` | 0 on success, -1 for a null `key`. `user_data` may be null |
-| `skey_init_group` | 0 on success, -1 for a null group, configuration or callback, an invalid callback mode or invalid queue settings in deferred mode |
-| `skey_scan` | Messages dropped by this call, always 0 on success in immediate mode. -1 for a null `keys` or `group` |
-| `skey_dispatch` | Delivers up to `max_event_count` messages in FIFO order. Zero requests none. Returns -1 for a null `group` and 0 otherwise |
+In deferred mode, set `queue_size` to a power of two from 2 to 256. One slot stays free. A full queue drops new messages. `skey_scan()` returns the number dropped or -1 for a null argument. Keep the buffer and user data valid throughout scanning and dispatch.
 
 ## Porting
 
-### Concurrency
+The default hooks in [simplekey_port.h](simplekey_port.h) suffice for serial scanning and dispatch. Use one non-reentrant scanner and one non-reentrant dispatcher per group.
 
-Use a single scanner and a single dispatcher per group. Neither may reenter itself. Give independent groups separate keys and buffers. Avoid accessing internal key state from another context during a scan. Deferred callbacks receive the flags and press count captured when the message was queued.
+Concurrent access requires atomic index operations, compiler and hardware ordering, and shared memory visibility. Use `-DSKEY_PORT_HEADER='"my_port.h"'` for both library and application builds to supply custom hooks.
 
-If an interrupt scans and the main loop dispatches, finish initialization before enabling the interrupt. Ensure `read_cb` and any immediate callback can run in that interrupt.
-
-### Platform hooks
-
-The two hooks in [simplekey_port.h](simplekey_port.h) default to no-ops. To use your own header, compile the library and application with `-DSKEY_PORT_HEADER='"my_port.h"'`.
-
-| Hook | Producer in `skey_scan` | Consumer in `skey_dispatch` |
-| --- | --- | --- |
-| `SKEY_ACQUIRE()` | Check for space before writing a slot | Check for a message before reading a slot |
-| `SKEY_RELEASE()` | Finish writing before advancing the write index | Finish copying before advancing the read index to free the slot |
-
-If scanning and dispatch can overlap, even on one core, verify that the platform provides atomic index access, compiler and hardware ordering, and visibility of shared data. `volatile` alone cannot synchronize threads. Serialize access externally if these guarantees are unavailable.
-
-### CMSIS example
-
-For a CMSIS target with atomic index access and coherent memory, the following hooks apply if `__DMB()` provides the required compiler and hardware ordering. Non-coherent caches require non-cacheable shared storage or explicit cache maintenance.
+On CMSIS targets with atomic index access and coherent memory, use the following if `__DMB()` provides the required ordering.
 
 ```c
 #include "cmsis_compiler.h"
