@@ -14,9 +14,9 @@
 
 ## 特性
 
-* 固定周期扫描，按下和释放可分别设置消抖时间
+* 固定周期扫描按键位图，按下和释放可分别设置消抖时间
 * 支持按下、释放、长按、单击、双击和多击
-* 每个按键独立维护状态，同组共享时序参数和回调
+* 每个按键独立维护状态，同组共享时序参数和事件回调
 * 支持立即回调或通过定长队列延迟分发
 * 使用 C99，无需操作系统或动态内存分配
 
@@ -39,11 +39,6 @@ extern void wait_for_10ms_tick(void);
 extern int gpio_get_level(int pin);
 extern void handle_clicks(int pin, uint8_t count);
 
-static uint8_t key_read_cb(void *user_data) {
-    int pin = *(const int *)user_data;
-    return gpio_get_level(pin) == 0;
-}
-
 static void key_event_cb(uint8_t events, uint8_t press_count, void *user_data) {
     if (events & SKEY_EVENT_MULTI_PRESS_GAP_TIMEOUT)
         handle_clicks(*(const int *)user_data, press_count);
@@ -51,7 +46,8 @@ static void key_event_cb(uint8_t events, uint8_t press_count, void *user_data) {
 
 int main(void) {
     const skey_group_config_t config = {
-        .read_cb = key_read_cb,
+        .keys = keys,
+        .key_count = KEY_COUNT,
         .event_cb = key_event_cb,
         .callback_mode = SKEY_CALLBACK_MODE_DEFERRED,
         .queue_buffer = queue_buffer,
@@ -72,16 +68,29 @@ int main(void) {
 
     for (;;) {
         wait_for_10ms_tick();
-        if (skey_scan(keys, KEY_COUNT, &group) != 0)
+        uint8_t bitmap[SKEY_BITMAP_SIZE(KEY_COUNT)] = {0};
+        for (int i = 0; i < KEY_COUNT; ++i) {
+            if (gpio_get_level(pins[i]) == 0)
+                bitmap[i >> 3] |= (uint8_t)(1U << (i & 7));
+        }
+        if (skey_scan(&group, bitmap) != 0)
             return -1;
         skey_dispatch(8, &group);
     }
 }
 ```
 
+### 按键位图
+
+`skey_init_group()` 保存按键数组指针和按键数量。组使用期间，`keys` 数组须保持有效。每个扫描周期调用一次 `skey_scan(&group, bitmap)`，传入所有按键的当前状态，即使状态没有变化也要扫描。
+
+* 位图至少需要 `SKEY_BITMAP_SIZE(key_count)` 字节，每字节从最低位开始。按下为 1，松开为 0。
+* `keys[i]` 对应 `bitmap[i >> 3]` 的第 `i & 7` 位。例如，`{0x81, 0x01}` 表示下标 0、7、8 的按键按下。末字节中未使用的高位会被忽略。
+* 扫描期间请保持位图不变。`skey_scan()` 返回后即可复用位图，即使还有事件等待分发。
+
 ### 事件与时序
 
-每次扫描为每个按键调用一次 `read_cb`，按住时返回非零，松开时返回 0。同一按键的多个事件可合并到一次回调中，请用 `&` 逐位判断 `events`。
+按键按数组下标从小到大处理。同一按键的多个事件可合并到一次回调中，请用 `&` 逐位判断 `events`。
 
 | 事件 | 示例配置下的触发条件 |
 | --- | --- |

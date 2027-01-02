@@ -14,9 +14,9 @@
 
 ## Features
 
-* Fixed-period scanning with separate press and release debounce times
+* Fixed-period bitmap scanning with separate press and release debounce times
 * Press, release and long-press events with a count for single, double and multiple clicks
-* Independent key states with timing and callbacks shared within each group
+* Independent key states with timing and an event callback shared within each group
 * Immediate callbacks or deferred delivery through a fixed-size queue
 * C99 with no OS dependency or dynamic allocation
 
@@ -39,11 +39,6 @@ extern void wait_for_10ms_tick(void);
 extern int gpio_get_level(int pin);
 extern void handle_clicks(int pin, uint8_t count);
 
-static uint8_t key_read_cb(void *user_data) {
-    int pin = *(const int *)user_data;
-    return gpio_get_level(pin) == 0;
-}
-
 static void key_event_cb(uint8_t events, uint8_t press_count, void *user_data) {
     if (events & SKEY_EVENT_MULTI_PRESS_GAP_TIMEOUT)
         handle_clicks(*(const int *)user_data, press_count);
@@ -51,7 +46,8 @@ static void key_event_cb(uint8_t events, uint8_t press_count, void *user_data) {
 
 int main(void) {
     const skey_group_config_t config = {
-        .read_cb = key_read_cb,
+        .keys = keys,
+        .key_count = KEY_COUNT,
         .event_cb = key_event_cb,
         .callback_mode = SKEY_CALLBACK_MODE_DEFERRED,
         .queue_buffer = queue_buffer,
@@ -72,16 +68,29 @@ int main(void) {
 
     for (;;) {
         wait_for_10ms_tick();
-        if (skey_scan(keys, KEY_COUNT, &group) != 0)
+        uint8_t bitmap[SKEY_BITMAP_SIZE(KEY_COUNT)] = {0};
+        for (int i = 0; i < KEY_COUNT; ++i) {
+            if (gpio_get_level(pins[i]) == 0)
+                bitmap[i >> 3] |= (uint8_t)(1U << (i & 7));
+        }
+        if (skey_scan(&group, bitmap) != 0)
             return -1;
         skey_dispatch(8, &group);
     }
 }
 ```
 
+### Key bitmap
+
+`skey_init_group()` stores the key array pointer and key count. Keep the array valid while the group uses it. Call `skey_scan(&group, bitmap)` every scan period with the current state of all keys, even when nothing has changed.
+
+* Provide at least `SKEY_BITMAP_SIZE(key_count)` bytes, least significant bit first in each byte. Set a bit for a pressed key and clear it for a released key.
+* `keys[i]` maps to bit `i & 7` of `bitmap[i >> 3]`. For example, `{0x81, 0x01}` marks keys 0, 7 and 8 as pressed. Unused high bits in the last byte are ignored.
+* Keep the bitmap unchanged during the scan. You can reuse it as soon as `skey_scan()` returns, even if events are still queued.
+
 ### Events and timing
 
-Each scan calls `read_cb` once per key. Return nonzero while pressed and zero while released. Test `events` with `&` because one callback can carry several events for the same key.
+Keys are processed in increasing array index order. Test `events` with `&` because one callback can carry several events for the same key.
 
 | Event | Trigger with the example settings |
 | --- | --- |

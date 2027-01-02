@@ -203,7 +203,7 @@ int skey_init_key(skey_t *key, void *user_data) {
 int skey_init_group(skey_group_t *group, const skey_group_config_t *config) {
     skey_check_param(group);
     skey_check_param(config);
-    skey_check_param(config->read_cb);
+    skey_check_param(config->keys);
     skey_check_param(config->event_cb);
     skey_check_param(config->callback_mode == SKEY_CALLBACK_MODE_IMMEDIATE ||
                      config->callback_mode == SKEY_CALLBACK_MODE_DEFERRED);
@@ -216,7 +216,8 @@ int skey_init_group(skey_group_t *group, const skey_group_config_t *config) {
         group->queue.buffer = config->queue_buffer;
         group->queue.capacity = (uint8_t)(config->queue_size - 1);
     }
-    group->read_cb = config->read_cb;
+    group->keys = config->keys;
+    group->key_count = config->key_count;
     group->event_cb = config->event_cb;
     group->callback_mode = config->callback_mode;
     group->press_debounce_ticks = config->press_debounce_ticks;
@@ -229,13 +230,14 @@ int skey_init_group(skey_group_t *group, const skey_group_config_t *config) {
     return 0;
 }
 
-int skey_scan(skey_t keys[], uint8_t key_count, skey_group_t *group) {
-    skey_check_param(keys);
+int skey_scan(skey_group_t *group, const uint8_t *key_bitmap) {
     skey_check_param(group);
+    skey_check_param(key_bitmap);
     int ret = 0;
+    uint8_t key_count = group->key_count;
     for (uint8_t i = 0; i < key_count; ++i) {
-        skey_t *key = &keys[i];
-        uint8_t pressed = group->read_cb(key->user_data);
+        skey_t *key = &group->keys[i];
+        uint8_t pressed = (key_bitmap[i >> 3] >> (i & 7)) & 1U;
         if (pressed == 0 &&
             skey_state_get(key->state, SKEY_STATE_MASK) == SKEY_STATE_IDLE)
             continue;

@@ -5,9 +5,10 @@
  * @file
  * @brief Public interface of SimpleKey.
  *
- * Initialize each key with skey_init_key() and its shared settings with
- * skey_init_group(). Call skey_scan() at a fixed interval. Immediate callbacks
- * run during the scan. Deferred callbacks run when you call skey_dispatch().
+ * Initialize each key with skey_init_key() and bind the array to a group
+ * with skey_init_group(). Pass a bitmap of all pressed keys to skey_scan()
+ * at a fixed interval. Immediate callbacks run during the scan. Deferred
+ * callbacks run when you call skey_dispatch().
  */
 
 #ifndef SIMPLEKEY_H
@@ -68,6 +69,8 @@ typedef uint16_t skey_tick_t;
  * @note A queue created with this size holds at most one message.
  */
 #define SKEY_MIN_QUEUE_SIZE                 (2)
+/** Number of bytes needed for a bitmap of key_count keys. */
+#define SKEY_BITMAP_SIZE(key_count)         (((key_count) + 7U) >> 3)
 
 /** Confirmed press. The count already includes this press. */
 #define SKEY_EVENT_PRESS                    (1U << 0)
@@ -111,7 +114,7 @@ typedef struct {
     uint8_t press_count;
     /** Internal packed state and flags. */
     uint8_t state;
-    /** Passed to both callbacks. Queued messages retain the pointer value. */
+    /** Passed to event_cb. Queued messages retain the pointer value. */
     void *user_data;
 } skey_t;
 
@@ -152,12 +155,14 @@ typedef struct {
 /**
  * @brief Key group.
  *
- * Initialize the shared callbacks, timing settings and optional queue with
- * skey_init_group(). Pass the key array separately to skey_scan().
+ * skey_init_group() binds the key array and sets up the event callback,
+ * timing settings and optional queue.
  */
 typedef struct {
-    /** Logical input sampled by skey_scan(). Nonzero means pressed. */
-    uint8_t (*read_cb)(void *user_data);
+    /** Application-owned array of key states in bitmap order. */
+    skey_t *keys;
+    /** Number of keys processed by each scan. */
+    uint8_t key_count;
     /** Event callback, called with the events of one key. */
     void (*event_cb)(uint8_t events, uint8_t press_count, void *user_data);
     /** Callback execution mode, copied from the configuration. */
@@ -197,10 +202,12 @@ typedef struct {
  */
 typedef struct {
     /**
-     * Required. Return nonzero on every sample while pressed and 0 while
-     * released. Invert active-low inputs here.
+     * Required. Initialize each element with skey_init_key() before scanning.
+     * Keep the array valid while the group uses it.
      */
-    uint8_t (*read_cb)(void *user_data);
+    skey_t *keys;
+    /** Number of elements in keys. Zero makes each scan a no-op. */
+    uint8_t key_count;
     /**
      * Required. Test each relevant SKEY_EVENT_* bit with & because a single
      * call may report several flags for the same key.
@@ -241,7 +248,7 @@ typedef struct {
  * object is safe.
  *
  * @param key Key object to initialize in place.
- * @param user_data Optional pointer passed to both callbacks. Keep its target
+ * @param user_data Optional pointer passed to event_cb. Keep its target
  *                  valid until all uses, including deferred callbacks, finish.
  *
  * @return 0 on success, -1 if key is NULL.
@@ -257,7 +264,7 @@ int skey_init_key(skey_t *key, void *user_data);
  * @param group Group to initialize in place.
  * @param config Settings to copy into the group.
  *
- * @note config->read_cb and config->event_cb must not be NULL.
+ * @note The group retains config->keys and updates the keys in place.
  * @note config->queue_buffer must not be NULL in SKEY_CALLBACK_MODE_DEFERRED
  *       mode, and config->queue_size must then be a power of two between
  *       SKEY_MIN_QUEUE_SIZE and SKEY_MAX_QUEUE_SIZE.
@@ -265,29 +272,32 @@ int skey_init_key(skey_t *key, void *user_data);
  *       buffer valid while the group uses it. The config object itself may
  *       go out of scope after this call.
  *
- * @return 0 on success, -1 if group, config or either callback is NULL,
- *         callback_mode is invalid or the deferred queue settings are invalid.
+ * @return 0 on success, -1 if group, config, config->keys or config->event_cb
+ *         is NULL, callback_mode is invalid or the deferred queue is invalid.
  */
 int skey_init_group(skey_group_t *group, const skey_group_config_t *config);
 /**
- * @brief Scan key states and generate key events.
+ * @brief Scan a bitmap of the group's current key states.
  *
- * Call read_cb once per key in increasing array index order. If an idle
- * key is still released, skip further processing for that key.
- * A key with events produces one immediate callback before the next key
- * is read, or one deferred message. Both carry all flags for that key.
+ * Key i uses bit (i & 7) of key_bitmap[i >> 3], least significant bit first.
+ * Set the bit while the key is pressed and clear it while released. Unused
+ * high bits in the last byte are ignored.
+ *
+ * Keys are processed in increasing index order. All events for one key
+ * produce one immediate callback before the next key or one deferred message.
  * A full queue drops the new message. Key state still advances.
  *
- * @param keys Array of keys initialized with skey_init_key().
- * @param key_count Number of keys to scan. Zero skips the scan.
  * @param group Initialized key group.
- * @return -1 if keys or group is NULL. Otherwise the number of messages
- *         dropped by this call, always 0 in immediate mode.
+ * @param key_bitmap At least SKEY_BITMAP_SIZE(group->key_count) bytes.
+ *                   Keep the bitmap unchanged until this call returns.
+ *                   The group does not retain the pointer.
+ * @return -1 if group or key_bitmap is NULL. Otherwise the number of
+ *         messages dropped by this call, always 0 in immediate mode.
  *
  * @note Scan at a fixed period. Use one non-reentrant scanner per group and
  *       avoid concurrent access to the same key across groups.
  */
-int skey_scan(skey_t keys[], uint8_t key_count, skey_group_t *group);
+int skey_scan(skey_group_t *group, const uint8_t *key_bitmap);
 /**
  * @brief Process queued events and run the event callback.
  *
