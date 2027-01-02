@@ -75,7 +75,7 @@ int main(void) {
         }
         if (skey_scan(&group, bitmap) != 0)
             return -1;
-        skey_dispatch(8, &group);
+        skey_dispatch(&group, 8);
     }
 }
 ```
@@ -110,7 +110,7 @@ Long presses and timeouts count from confirmation. A threshold of 0 triggers on 
 ### Callbacks and queues
 
 * `SKEY_CALLBACK_MODE_IMMEDIATE` runs `event_cb` in `skey_scan()`. No queue or dispatcher is needed.
-* `SKEY_CALLBACK_MODE_DEFERRED` queues events, `press_count` and `user_data`. Call `skey_dispatch(n, &group)` to deliver up to `n` messages in FIFO order.
+* `SKEY_CALLBACK_MODE_DEFERRED` queues events, `press_count` and `user_data`. Call `skey_dispatch(&group, n)` to deliver up to `n` messages in FIFO order.
 
 In deferred mode, set `queue_size` to a power of two from 2 to 256. One slot stays free. A full queue drops new messages. `skey_scan()` returns the number dropped or -1 for a null argument. Keep the buffer and user data valid throughout scanning and dispatch.
 

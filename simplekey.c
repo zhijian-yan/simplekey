@@ -69,7 +69,7 @@ static inline skey_tick_t skey_restore_ticks(skey_tick_t ticks,
     return (skey_tick_t)(ticks + debounce_ticks + 1);
 }
 
-static uint8_t skey_update_state(skey_t *key, const skey_group_t *group,
+static uint8_t skey_update_state(const skey_group_t *group, skey_t *key,
                                  uint8_t pressed) {
     uint8_t events = 0;
     uint8_t state = key->state;
@@ -143,9 +143,9 @@ static uint8_t skey_update_state(skey_t *key, const skey_group_t *group,
     return events;
 }
 
-static uint8_t skey_process_gesture(skey_t *key, const skey_group_t *group,
+static uint8_t skey_process_gesture(const skey_group_t *group, skey_t *key,
                                     uint8_t pressed) {
-    uint8_t events = skey_update_state(key, group, pressed);
+    uint8_t events = skey_update_state(group, key, pressed);
     uint8_t state = key->state;
     switch (skey_state_get(state, SKEY_STATE_MASK)) {
         case SKEY_STATE_PRESSED:
@@ -241,7 +241,7 @@ int skey_scan(skey_group_t *group, const uint8_t *key_bitmap) {
         if (pressed == 0 &&
             skey_state_get(key->state, SKEY_STATE_MASK) == SKEY_STATE_IDLE)
             continue;
-        uint8_t events = skey_process_gesture(key, group, pressed);
+        uint8_t events = skey_process_gesture(group, key, pressed);
         if (events == 0)
             continue;
         if (group->callback_mode == SKEY_CALLBACK_MODE_IMMEDIATE) {
@@ -257,7 +257,7 @@ int skey_scan(skey_group_t *group, const uint8_t *key_bitmap) {
     return ret;
 }
 
-int skey_dispatch(uint8_t max_message_count, skey_group_t *group) {
+int skey_dispatch(skey_group_t *group, uint8_t max_message_count) {
     skey_check_param(group);
     skey_message_t message;
     while (max_message_count > 0 &&

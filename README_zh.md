@@ -75,7 +75,7 @@ int main(void) {
         }
         if (skey_scan(&group, bitmap) != 0)
             return -1;
-        skey_dispatch(8, &group);
+        skey_dispatch(&group, 8);
     }
 }
 ```
@@ -110,7 +110,7 @@ int main(void) {
 ### 回调与队列
 
 * `SKEY_CALLBACK_MODE_IMMEDIATE` 在 `skey_scan()` 中直接调用 `event_cb`，无需队列和分发。
-* `SKEY_CALLBACK_MODE_DEFERRED` 将事件位、`press_count` 和 `user_data` 入队。调用 `skey_dispatch(n, &group)` 按入队顺序最多分发 `n` 条消息。
+* `SKEY_CALLBACK_MODE_DEFERRED` 将事件位、`press_count` 和 `user_data` 入队。调用 `skey_dispatch(&group, n)` 按入队顺序最多分发 `n` 条消息。
 
 延迟模式下，`queue_size` 须为 2 到 256 之间的 2 的幂，队列保留一个空位。队满时丢弃新消息。`skey_scan()` 返回本次丢弃的消息数，指针参数为空时返回 -1。扫描和分发期间，队列缓冲区和用户数据须保持有效。
 

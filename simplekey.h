@@ -304,15 +304,15 @@ int skey_scan(skey_group_t *group, const uint8_t *key_bitmap);
  * In deferred mode, deliver queued messages in FIFO order, one callback per
  * message. Stop when the queue is empty or the limit is reached.
  *
- * @param max_message_count Message limit for this call. Zero does no work.
  * @param group Initialized key group.
+ * @param max_message_count Message limit for this call. Zero does no work.
  *
  * @return -1 if group is NULL, otherwise 0 regardless of messages delivered.
  *
  * @note Use one non-reentrant dispatcher per group. If scanning and dispatch
  *       can overlap, see the requirements in simplekey_port.h.
  */
-int skey_dispatch(uint8_t max_message_count, skey_group_t *group);
+int skey_dispatch(skey_group_t *group, uint8_t max_message_count);
 
 #ifdef __cplusplus
 }
