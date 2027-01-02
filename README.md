@@ -14,8 +14,9 @@
 
 ## Features
 
-* Fixed-period bitmap scanning with separate press and release debounce times
-* Press, release and long-press events with a count for single, double and multiple clicks
+* Fixed-period bitmap scanning with separate press and release thresholds
+* Built-in integrator or a custom debounce function per group
+* Press and release events with optional long-press and multi-click detection
 * Independent key states with timing and an event callback shared within each group
 * Immediate callbacks or deferred delivery through a fixed-size queue
 * C99 with no OS dependency or dynamic allocation
@@ -47,11 +48,12 @@ static void key_event_cb(uint8_t events, uint8_t press_count, void *user_data) {
 int main(void) {
     const skey_group_config_t config = {
         .keys = keys,
-        .key_count = KEY_COUNT,
         .event_cb = key_event_cb,
         .callback_mode = SKEY_CALLBACK_MODE_DEFERRED,
         .queue_buffer = queue_buffer,
         .queue_size = sizeof queue_buffer / sizeof queue_buffer[0],
+        .key_count = KEY_COUNT,
+        .enable_gesture = 1,
         .press_debounce_ticks = 1,
         .release_debounce_ticks = 1,
         .long_press_threshold_ticks = 100,
@@ -88,9 +90,54 @@ int main(void) {
 * `keys[i]` maps to bit `i & 7` of `bitmap[i >> 3]`. For example, `{0x81, 0x01}` marks keys 0, 7 and 8 as pressed. Unused high bits in the last byte are ignored.
 * Keep the bitmap unchanged during the scan. You can reuse it as soon as `skey_scan()` returns, even if events are still queued.
 
+### Debounce
+
+One tick is one scan period. Omit `debounce` or set it to `NULL` to use the built-in integrator. Each key has its own counter. A released key uses `press_debounce_ticks` and a pressed key uses `release_debounce_ticks`.
+
+* When a sample matches the confirmed state, the counter decreases by one, down to zero.
+* When it differs, the filter checks the counter first. If it has reached the threshold, the filter confirms the change and clears the counter. Otherwise it adds one.
+
+Starting from a count of zero with threshold `N`, a steady change takes `N + 1` samples to confirm. With the example threshold of 1, the second sample confirms the change 10 ms after the first. A threshold of 0 confirms immediately.
+
+#### Custom filter
+
+Define a function before `main` and add `.debounce = consecutive,` to the configuration to require consecutive samples. With a press threshold of 3 and input `1101111` from idle, the integrator confirms on sample 6. This filter resets the count on the intervening zero and confirms on sample 7.
+
+```c
+static skey_debounce_result_t consecutive(skey_tick_t *state, uint8_t confirmed,
+                                          uint8_t raw, skey_tick_t threshold) {
+    if (raw == confirmed) {
+        *state = 0;
+        return SKEY_DEBOUNCE_KEEP;
+    }
+    if (*state < threshold) {
+        ++*state;
+        return SKEY_DEBOUNCE_PENDING;
+    }
+    *state = 0;
+    return SKEY_DEBOUNCE_FLIP;
+}
+```
+
+`skey_scan()` calls the group's `skey_debounce_fn_t` filter synchronously, even in deferred mode. The filter returns a `skey_debounce_result_t` for each sample it processes.
+
+* `state` points to the key's `debounce_state`. It starts at zero and only the filter updates it. This example uses it as a counter.
+* `confirmed` is the last confirmed bit and `raw` is the current bitmap bit.
+* `threshold` is the press threshold when `confirmed == 0` and the release threshold otherwise.
+
+| Filter result | Effect on this scan |
+| --- | --- |
+| `SKEY_DEBOUNCE_PENDING` | Keep the confirmed state. Active gesture timers advance but checks wait. |
+| `SKEY_DEBOUNCE_KEEP` | Keep the confirmed state and check gestures using all elapsed ticks, including those spent pending. |
+| `SKEY_DEBOUNCE_FLIP` | Confirm a press or release. Start timing the new state at tick 1 and check enabled gestures immediately. |
+
+While a key is idle, the scanner bypasses the filter for `raw == 0` and passes the first 1 to it immediately. A released key with no active gestures returns to idle when `raw == 0`, the result is `SKEY_DEBOUNCE_KEEP` or `SKEY_DEBOUNCE_FLIP`, and `*state == 0`. Keep `*state` nonzero while the filter needs more samples, for example during a lockout after release.
+
 ### Events and timing
 
-Keys are processed in increasing array index order. Test `events` with `&` because one callback can carry several events for the same key.
+Set `.enable_gesture = 1` to enable long presses and click sequences. If the field is zero or omitted, only press and release events fire, each with `press_count = 1`. Reinitialize each key with `skey_init_key()` before changing its filter or gesture mode. Reinitializing the group alone preserves key state.
+
+Keys are processed in increasing array index order. The `event_cb` callback has type `skey_event_cb_t`. Test `events` with `&` because one callback can carry several events for the same key.
 
 | Event | Trigger with the example settings |
 | --- | --- |
@@ -101,11 +148,9 @@ Keys are processed in increasing array index order. Test `events` with `&` becau
 | `SKEY_EVENT_MULTI_PRESS_HOLD_TIMEOUT` | Held for 300 ms after a confirmed press |
 | `SKEY_EVENT_MULTI_PRESS_GAP_TIMEOUT` | Still released 300 ms after a confirmed release during an active sequence |
 
-**The first timeout ends the sequence.** The example uses `press_count` to report clicks only on a gap timeout. Long-press detection continues even after a hold timeout.
+**The first timeout ends the sequence.** Releases and timeouts preserve `press_count`. The next sequence starts at 1. The example reports clicks only on a gap timeout. Long-press detection continues after a hold timeout.
 
-One tick is one scan period. Debounce rechecks the input N periods after the first changed sample (10 ms here). Further changes do not restart the window. A zero delay confirms the change immediately.
-
-Long presses and timeouts count from confirmation. A threshold of 0 triggers on confirmation. `SKEY_MAX_TICK` disables that threshold.
+The gesture timer (`gesture_ticks`) counts the confirmation scan as tick 1. With steady input, a gesture threshold of `N` fires `N` scans later. A threshold of 0 fires on confirmation. `SKEY_MAX_TICK` disables the corresponding gesture check. The built-in debounce filter can still confirm a change at that threshold.
 
 ### Callbacks and queues
 

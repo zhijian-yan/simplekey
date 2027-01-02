@@ -45,9 +45,8 @@ typedef uint16_t skey_tick_t;
 /**
  * @brief Maximum value of the internal tick counters.
  *
- * The state counter saturates here. Set the long-press threshold or either
- * multi-press timeout to SKEY_MAX_TICK to disable it. Debounce uses >= and
- * can still complete at this value.
+ * Disables the corresponding gesture check when used as a threshold.
+ * The built-in debounce filter can still confirm a change at this value.
  */
 #define SKEY_MAX_TICK                       ((skey_tick_t)(-1))
 /**
@@ -76,7 +75,7 @@ typedef uint16_t skey_tick_t;
 #define SKEY_EVENT_PRESS                    (1U << 0)
 /** Confirmed release. May coincide with SKEY_EVENT_LONG_PRESS_END. */
 #define SKEY_EVENT_RELEASE                  (1U << 1)
-/** The pressed duration first exceeded the long-press threshold. */
+/** First gesture check past the long-press threshold while pressed. */
 #define SKEY_EVENT_LONG_PRESS_START         (1U << 2)
 /** First confirmed release after SKEY_EVENT_LONG_PRESS_START. */
 #define SKEY_EVENT_LONG_PRESS_END           (1U << 3)
@@ -84,6 +83,16 @@ typedef uint16_t skey_tick_t;
 #define SKEY_EVENT_MULTI_PRESS_HOLD_TIMEOUT (1U << 4)
 /** The gap after release ended the sequence. Use press_count for clicks. */
 #define SKEY_EVENT_MULTI_PRESS_GAP_TIMEOUT  (1U << 5)
+
+/** Debounce result for one sample. */
+typedef enum {
+    /** Keep timing the current state and defer gesture checks. */
+    SKEY_DEBOUNCE_PENDING,
+    /** Confirm a press or release. */
+    SKEY_DEBOUNCE_FLIP,
+    /** Keep the current state and allow gesture checks. */
+    SKEY_DEBOUNCE_KEEP,
+} skey_debounce_result_t;
 
 /**
  * @brief Select when the event callback runs.
@@ -103,17 +112,17 @@ typedef enum {
  * Deferred callbacks receive the flags and count saved at scan time.
  */
 typedef struct {
-    /** Pressed or released state duration, saturated at SKEY_MAX_TICK. */
-    skey_tick_t ticks;
-    /** Elapsed scans in the current debounce window. */
-    skey_tick_t debounce_ticks;
+    /** Per-key filter state, initially zero. */
+    skey_tick_t debounce_state;
+    /** Elapsed gesture ticks, capped at SKEY_MAX_TICK. */
+    skey_tick_t gesture_ticks;
     /**
-     * Confirmed presses in this sequence, capped at SKEY_MAX_PRESS_COUNT.
-     * The count stays at its final value until the next sequence starts at 1.
+     * Confirmed presses, capped at SKEY_MAX_PRESS_COUNT.
+     * Retains the final count until the next sequence starts at 1.
      */
     uint8_t press_count;
     /** Internal packed state and flags. */
-    uint8_t state;
+    uint8_t status;
     /** Passed to event_cb. Queued messages retain the pointer value. */
     void *user_data;
 } skey_t;
@@ -126,7 +135,7 @@ typedef struct {
 typedef struct {
     /** Bitwise OR of the SKEY_EVENT_* flags raised for this key. */
     uint8_t events;
-    /** Number of presses in the click sequence the event belongs to. */
+    /** Press count at scan time. Always 1 when gestures are disabled. */
     uint8_t press_count;
     /** User data of the key that raised the event. */
     void *user_data;
@@ -153,6 +162,25 @@ typedef struct {
 } skey_queue_t;
 
 /**
+ * @brief Filter one sample in skey_scan().
+ *
+ * state points to the key's debounce_state. Only the filter updates it.
+ * confirmed and raw are the last confirmed and current sampled bits.
+ * threshold applies to the next transition.
+ *
+ * Idle keys skip raw zeros. After SKEY_DEBOUNCE_KEEP or SKEY_DEBOUNCE_FLIP,
+ * keep *state nonzero if the filter needs more samples while released.
+ */
+typedef skey_debounce_result_t (*skey_debounce_fn_t)(skey_tick_t *state,
+                                                     uint8_t confirmed,
+                                                     uint8_t raw,
+                                                     skey_tick_t threshold);
+
+/** Receives one key's combined event flags, press count and user data. */
+typedef void (*skey_event_cb_t)(uint8_t events, uint8_t press_count,
+                                void *user_data);
+
+/**
  * @brief Key group.
  *
  * skey_init_group() binds the key array and sets up the event callback,
@@ -163,13 +191,17 @@ typedef struct {
     skey_t *keys;
     /** Number of keys processed by each scan. */
     uint8_t key_count;
+    /** Nonzero enables long-press and multi-press detection. */
+    uint8_t enable_gesture;
+    /** The configured filter or the built-in integrator. */
+    skey_debounce_fn_t debounce;
     /** Event callback, called with the events of one key. */
-    void (*event_cb)(uint8_t events, uint8_t press_count, void *user_data);
+    skey_event_cb_t event_cb;
     /** Callback execution mode, copied from the configuration. */
     skey_callback_mode_t callback_mode;
-    /** Ticks before rechecking a press. Zero confirms immediately. */
+    /** Threshold passed to the filter while the key is released. */
     skey_tick_t press_debounce_ticks;
-    /** Ticks before rechecking a release. Zero confirms immediately. */
+    /** Threshold passed to the filter while the key is pressed. */
     skey_tick_t release_debounce_ticks;
     /** Threshold for starting a long press. */
     skey_tick_t long_press_threshold_ticks;
@@ -184,21 +216,14 @@ typedef struct {
 /**
  * @brief Group initialization configuration.
  *
- * A C99 designated initializer zeroes omitted fields. Zero selects deferred
- * delivery for callback_mode and is a valid value for each timing setting.
- * Only deferred mode requires queue_buffer and queue_size.
+ * Zero defaults select the built-in filter, press and release events only,
+ * and deferred delivery. Only deferred mode requires a queue.
  *
- * Debounce rechecks the input N scans after the first changed sample. Changes
- * in between do not restart the window. A failed check credits N + 1 scans
- * to the previous state, including the recheck, capped at SKEY_MAX_TICK.
- * Gesture checks wait until debounce finishes.
+ * The integrator counts opposing samples up to N. The next one confirms
+ * the change and clears the count. Matching samples subtract one down to zero.
  *
- * The confirmation scan counts as tick 1. With a steady input, the counter
- * first exceeds N after N more scans. Zero can fire on confirmation and
- * SKEY_MAX_TICK disables that threshold.
- *
- * The first confirmed press starts a multi-press sequence. Either timeout
- * ends it. Long-press detection is independent of both timeouts.
+ * Confirmation is tick 1. Gesture checks fire when the timer exceeds N.
+ * Either timeout ends the click sequence. Long presses are independent.
  */
 typedef struct {
     /**
@@ -206,13 +231,13 @@ typedef struct {
      * Keep the array valid while the group uses it.
      */
     skey_t *keys;
-    /** Number of elements in keys. Zero makes each scan a no-op. */
-    uint8_t key_count;
+    /** Optional filter. NULL selects the built-in integrator. */
+    skey_debounce_fn_t debounce;
     /**
      * Required. Test each relevant SKEY_EVENT_* bit with & because a single
      * call may report several flags for the same key.
      */
-    void (*event_cb)(uint8_t events, uint8_t press_count, void *user_data);
+    skey_event_cb_t event_cb;
     /** Must be SKEY_CALLBACK_MODE_DEFERRED or SKEY_CALLBACK_MODE_IMMEDIATE. */
     skey_callback_mode_t callback_mode;
     /** Required for deferred delivery. Ignored in immediate mode. */
@@ -222,9 +247,13 @@ typedef struct {
      * [SKEY_MIN_QUEUE_SIZE, SKEY_MAX_QUEUE_SIZE]. Ignored in immediate mode.
      */
     uint16_t queue_size;
-    /** Ticks before rechecking a press. Zero confirms immediately. */
+    /** Number of elements in keys. Zero makes each scan a no-op. */
+    uint8_t key_count;
+    /** Nonzero enables long presses and click sequences. */
+    uint8_t enable_gesture;
+    /** Press threshold. Zero is immediate with the built-in filter. */
     skey_tick_t press_debounce_ticks;
-    /** Ticks before rechecking a release. Zero confirms immediately. */
+    /** Release threshold. Zero is immediate with the built-in filter. */
     skey_tick_t release_debounce_ticks;
     /** Ticks from a confirmed press to SKEY_EVENT_LONG_PRESS_START. */
     skey_tick_t long_press_threshold_ticks;
@@ -260,6 +289,7 @@ int skey_init_key(skey_t *key, void *user_data);
  * Validate the configuration before modifying the group. Success replaces
  * the settings and discards pending messages. Failure leaves the group and
  * its queued messages unchanged. Neither case resets individual keys.
+ * Call skey_init_key() again before changing the filter or gesture mode.
  *
  * @param group Group to initialize in place.
  * @param config Settings to copy into the group.
